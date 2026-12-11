@@ -25,7 +25,9 @@ services:
   app:
     build:
       context: .
-    image: stroycontrol-app:local
+    # APP_IMAGE в .env — готовый образ из CI (ghcr.io/djalaljkeee/stroycontrol:main);
+    # без него образ собирается локально, как раньше.
+    image: ${APP_IMAGE:-stroycontrol-app:local}
     container_name: stroycontrol-app
     restart: unless-stopped
     env_file: .env

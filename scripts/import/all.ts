@@ -7,6 +7,12 @@
  *
  * Порядок важен: импортированный факт → материалы → ярусы и конструктивы →
  * базы сравнения → процентовка → приходы → сверка.
+ *
+ * ⚠ С 27.10.2026 данные ЛПК ведутся в системе: ручные разнесения прихода на
+ * этаж/конструктив, правки названий этажей, удалённые корректировки живут
+ * прямо в записях source = 'prihody', и повторный импорт их сносит. Поэтому
+ * импорт идёт только в пустую базу (новый стенд, тесты). На непустую — лишь с
+ * IMPORT_ALL_FORCE=yes-wipe-manual и никогда при NODE_ENV=production.
  */
 import '../env';
 import { eq, inArray } from 'drizzle-orm';
@@ -45,7 +51,25 @@ const IMPORTED_SOURCES = ['ks6a', 'prihody'];
 
 type Check = { label: string; expected: number; actual: number; unit: string; fatal: boolean; tolerance?: number };
 
+/** Не даёт перезаписать базу, в которой уже ведётся работа. */
+async function guardNonEmpty() {
+  const [{ n }] = await sql<{ n: number }[]>`select count(*)::int as n from deliveries`;
+  if (n === 0) return;
+  const force = process.env.IMPORT_ALL_FORCE === 'yes-wipe-manual';
+  if (force && process.env.NODE_ENV !== 'production') {
+    console.warn(`⚠ IMPORT_ALL_FORCE: в базе ${n} приходов, ручные разнесения импортированных записей будут потеряны.`);
+    return;
+  }
+  throw new Error(
+    `import:all отменён: в базе уже ${n} приходов, повторный импорт снесёт ручные разнесения. ` +
+      (process.env.NODE_ENV === 'production'
+        ? 'На проде импорт запрещён — данные ведутся в системе.'
+        : 'Для стенда/разработки: IMPORT_ALL_FORCE=yes-wipe-manual.'),
+  );
+}
+
 async function main() {
+  await guardNonEmpty();
   const mapping = loadMapping();
   const ks6a = loadKs6a();
   const resource = loadResource();
