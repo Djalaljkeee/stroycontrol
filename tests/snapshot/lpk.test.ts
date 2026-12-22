@@ -118,6 +118,14 @@ describe.skipIf(!hasDb)('эталон на снимке ЛПК', () => {
     expect([...(await tree())]).toEqual(before);
   });
 
+  it('миграция перенесла правила КС-6а из mapping.json', async () => {
+    const { ks6aLinesOf, loadMapping } = await import('../../scripts/import/lib');
+    const rows = await sql`select s.code as structure, l.role, l.code, l.marker, m.code as material, l.revisions
+      from ks6a_lines l join structures s on s.id = l.structure_id left join materials m on m.id = l.material_id
+      where l.object_id = ${lpk} order by l.sort_order`;
+    expect([...rows]).toEqual(ks6aLinesOf(loadMapping()));
+  });
+
   describe('второй объект в той же базе', () => {
     let other: number;
     let otherSlab: number;

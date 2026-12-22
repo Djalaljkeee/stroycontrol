@@ -8,6 +8,7 @@ import { auditLog, closings, issues, materials, structures, tiers } from '@/db/s
 import { requireWrite } from '@/lib/auth';
 import { currentObject } from '@/lib/objects';
 import { parseKs6aWorkbook, planSheet, sheetMeta, type PlannedMonth } from '@/lib/ks6a';
+import { loadKs6aRules } from '@/lib/ks6a-rules';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 
@@ -45,17 +46,23 @@ export async function previewKs6a(_prev: Ks6aPreview, formData: FormData): Promi
   } catch {
     return { error: 'Не удалось прочитать файл: нужен Excel (.xls или .xlsx)' };
   }
+  const object = await currentObject();
+  const rules = await loadKs6aRules(object.id);
+  if (rules.structures.length === 0) {
+    return { error: 'Для объекта не заданы правила КС-6а: укажите, какие строки договора к каким конструктивам относятся' };
+  }
   const sheets = parsed
     .map((s) => {
-      const meta = sheetMeta(s.name);
-      return { name: s.name, ...meta, months: planSheet(s, meta.revision, meta.factThrough) };
+      const { warning, ...meta } = sheetMeta(s.name, rules.revisions);
+      const months = planSheet(s, meta.revision, meta.factThrough, rules);
+      if (warning) for (const m of months) m.warnings.unshift(warning);
+      return { name: s.name, ...meta, months };
     })
     .filter((s) => s.months.length > 0);
   if (sheets.length === 0) {
     return { error: 'В файле нет листа с таблицей КС-6а (шапка «№ п/п», помесячные колонки «объем / стоимость»)' };
   }
 
-  const object = await currentObject();
   const [structureRows, materialRows, closingRows] = await Promise.all([
     db.select({ code: structures.code, name: structures.name }).from(structures).where(eq(structures.objectId, object.id)),
     db.select({ code: materials.code, name: materials.name }).from(materials),

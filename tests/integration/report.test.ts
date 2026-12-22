@@ -172,4 +172,28 @@ describe.skipIf(!hasDb)('отчёт на данных объекта', () => {
              (select count(*)::int from structures where tier_id is not null and node_id is null) as lost`;
     expect(row).toEqual({ objects: 1, contracts: 4, floors: row.tiers, tiers: row.tiers, lost: 0 });
   });
+
+  it('правила КС-6а из БД раскладывают файл так же, как импорт, и помнят этажи', async () => {
+    const { currentObject } = await import('@/lib/objects');
+    const { loadKs6aRules } = await import('@/lib/ks6a-rules');
+    const { planSheet, sheetMeta } = await import('@/lib/ks6a');
+    const { loadKs6a, loadMapping } = await import('../../scripts/import/lib');
+    const rules = await loadKs6aRules((await currentObject()).id);
+    const mapping = loadMapping();
+    expect(rules.structures.map((s) => [s.structureCode, s.blocks.length])).toEqual(
+      mapping.structures.map((s) => [s.code, s.blocks?.length ?? 0]),
+    );
+    expect(rules.revisions.map((r) => r.revision)).toEqual(['ДС2', 'ДС3', 'ДС5']);
+
+    const name = '31.10.2026 по ДС5';
+    const { revision, factThrough } = sheetMeta(name, rules.revisions);
+    const rows = planSheet(loadKs6a()[name], revision, factThrough, rules).flatMap((m) =>
+      m.rows.map((r) => `${m.period}|${r.defaultTarget}|${r.material}|${r.quantity.toFixed(2)}`),
+    );
+    const closed = await sql`select c.period::text, s.code, m.code as material, c.quantity
+      from closings c join structures s on s.id = c.structure_id join materials m on m.id = c.material_id where c.source = 'ks6a'`;
+    expect(rows.sort()).toEqual(
+      closed.map((c) => `${c.period}|${c.code}|${c.material}|${Number(c.quantity).toFixed(2)}`).sort(),
+    );
+  });
 });

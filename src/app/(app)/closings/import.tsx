@@ -12,7 +12,7 @@ const monthName = (period: string) =>
 /**
  * Загрузка заполненной КС-6а: файл → предпросмотр месяца → запись. Строки КС на
  * несколько этажей (колонны, перекрытия, стены КЖ1) нужно отнести к этажу —
- * подсказка берётся из mapping.json, если месяц там уже описан.
+ * этаж подставляется сам, если этот месяц уже загружали.
  */
 export function Ks6aImport() {
   const [preview, parseAction, parsing] = useActionState<Ks6aPreview, FormData>(previewKs6a, {});

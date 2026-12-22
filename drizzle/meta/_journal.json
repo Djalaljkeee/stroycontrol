@@ -43,6 +43,13 @@
       "when": 1797939491950,
       "tag": "0005_object_core",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797943266710,
+      "tag": "0006_ks6a_lines",
+      "breakpoints": true
     }
   ]
 }

@@ -11,12 +11,17 @@ export type ObjectInfo = typeof objects.$inferSelect;
  * с одним — первым действующим по порядку. Адреса вида /o/[объект]/… заменят
  * тело этой функции, а не вызывающий код.
  */
-export async function currentObject(): Promise<ObjectInfo> {
+export async function findCurrentObject(): Promise<ObjectInfo | null> {
   const [row] = await db
     .select()
     .from(objects)
     .orderBy(asc(sql`${objects.status} <> 'active'`), asc(objects.sortOrder), asc(objects.id))
     .limit(1);
-  if (!row) throw new Error('В базе нет ни одного объекта строительства');
-  return row;
+  return row ?? null;
+}
+
+export async function currentObject(): Promise<ObjectInfo> {
+  const object = await findCurrentObject();
+  if (!object) throw new Error('В базе нет ни одного объекта строительства');
+  return object;
 }

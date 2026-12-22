@@ -595,6 +595,41 @@ export const closings = pgTable('closings', {
   }).onDelete('restrict'),
 ]);
 
+/**
+ * Правило загрузки КС-6а: какая строка договора к какому конструктиву относится.
+ *
+ * 'work' — строка работ, её объём задаёт выполнение конструктива (несколько строк
+ * суммируются); 'supply' — строка поставки, даёт закрытое количество материала.
+ *
+ * `marker` — фрагмент наименования, если номер в КС повторяется: в ДС5 строка 3.2.8
+ * есть и у стен КЖ0, и у стен КЖ1. `revisions` пусто — правило действует во всех
+ * редакциях; правило с явной редакцией важнее общего: плита ЛПК по ДС2 — В25,
+ * а в остальных редакциях — В30.
+ */
+export const ks6aLines = pgTable('ks6a_lines', {
+  id: serial('id').primaryKey(),
+  objectId: objectRef(),
+  structureId: integer('structure_id').notNull(),
+  /** 'work' | 'supply' */
+  role: text('role').notNull(),
+  /** Номер по смете без точки в конце: '3.2.8'. */
+  code: text('code').notNull(),
+  marker: text('marker'),
+  materialId: integer('material_id').references(() => materials.id, { onDelete: 'restrict' }),
+  revisions: text('revisions').array(),
+  sortOrder: integer('sort_order').notNull().default(0),
+}, (t) => [
+  unique('ks6a_lines_key').on(t.objectId, t.structureId, t.role, t.code, t.marker, t.revisions).nullsNotDistinct(),
+  foreignKey({
+    name: 'ks6a_lines_structure_fk',
+    columns: [t.objectId, t.structureId],
+    foreignColumns: [structures.objectId, structures.id],
+  }).onDelete('cascade'),
+  check('ks6a_lines_role_check', sql`${t.role} in ('work','supply')`),
+  check('ks6a_lines_material_check', sql`(${t.role} = 'supply') = (${t.materialId} is not null)`),
+  check('ks6a_lines_revisions_check', sql`cardinality(${t.revisions}) > 0`),
+]);
+
 /** Кто и что менял — на пилоте данные вводят несколько человек. */
 export const auditLog = pgTable('audit_log', {
   id: serial('id').primaryKey(),
