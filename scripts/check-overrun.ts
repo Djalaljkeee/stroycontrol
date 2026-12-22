@@ -3,10 +3,10 @@ import './env';
 import { sql } from '../src/db';
 import { buildReport } from '../src/lib/report';
 import { buildOverrun, overrunCost } from '../src/lib/overrun';
-import { currentObject } from '../src/lib/objects';
+import { firstObject } from '../src/lib/objects';
 
 async function main() {
-  const report = await buildReport((await currentObject()).id);
+  const report = await buildReport((await firstObject()).id);
   const lines = buildOverrun(report);
   const f = (v: number | null) => (v == null ? '—' : v.toLocaleString('ru-RU', { maximumFractionDigits: 3 }));
   for (const l of lines) {

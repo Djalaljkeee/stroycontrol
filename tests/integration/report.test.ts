@@ -30,8 +30,8 @@ describe.skipIf(!hasDb)('отчёт на данных объекта', () => {
     const dbModule = await import('@/db');
     sql = dbModule.sql;
     const { buildReport } = await import('@/lib/report');
-    const { currentObject } = await import('@/lib/objects');
-    report = await buildReport((await currentObject()).id);
+    const { firstObject } = await import('@/lib/objects');
+    report = await buildReport((await firstObject()).id);
   }, 120_000);
 
   afterAll(async () => {
@@ -174,11 +174,11 @@ describe.skipIf(!hasDb)('отчёт на данных объекта', () => {
   });
 
   it('правила КС-6а из БД раскладывают файл так же, как импорт, и помнят этажи', async () => {
-    const { currentObject } = await import('@/lib/objects');
+    const { firstObject } = await import('@/lib/objects');
     const { loadKs6aRules } = await import('@/lib/ks6a-rules');
     const { planSheet, sheetMeta } = await import('@/lib/ks6a');
     const { loadKs6a, loadMapping } = await import('../../scripts/import/lib');
-    const rules = await loadKs6aRules((await currentObject()).id);
+    const rules = await loadKs6aRules((await firstObject()).id);
     const mapping = loadMapping();
     expect(rules.structures.map((s) => [s.structureCode, s.blocks.length])).toEqual(
       mapping.structures.map((s) => [s.code, s.blocks?.length ?? 0]),
