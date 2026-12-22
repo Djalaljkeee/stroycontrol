@@ -23,6 +23,7 @@ import {
   contracts,
   deliveries,
   issues,
+  ks6aLines,
   materials,
   norms,
   objects,
@@ -35,6 +36,7 @@ import { syncNodes } from '../../src/lib/nodes';
 import { K_CONCRETE, K_REBAR } from '../../src/domain/norms';
 import {
   findKs6aRow,
+  ks6aLinesOf,
   fmt,
   loadDeliveries,
   loadKj,
@@ -672,6 +674,21 @@ async function main() {
   }
   console.log(`  записей прихода: ${deliveryCount}`);
   if (skipped.size > 0) console.log(`  вне охвата пилота: ${[...skipped].join(', ')}`);
+
+  // Правила для загрузки следующих КС-6а через интерфейс.
+  await db.delete(ks6aLines).where(eq(ks6aLines.objectId, objectId));
+  await db.insert(ks6aLines).values(
+    ks6aLinesOf(mapping).map((l, i) => ({
+      objectId,
+      structureId: structureId.get(l.structure)!,
+      role: l.role,
+      code: l.code,
+      marker: l.marker,
+      materialId: l.material ? materialId.get(l.material)! : null,
+      revisions: l.revisions,
+      sortOrder: i + 1,
+    })),
+  );
 
   // Основной договор и соглашения к нему — по редакциям, у которых есть объёмы.
   await db.delete(contracts).where(and(eq(contracts.objectId, objectId), eq(contracts.kind, 'amendment')));

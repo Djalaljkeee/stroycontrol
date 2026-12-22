@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { baselines, closings, materials, structures } from '@/db/schema';
@@ -98,6 +99,13 @@ export default async function ClosingsPage() {
             hint="Заполненная КС-6а (.xls или .xlsx) в форме договора: лист с таблицей и помесячными колонками «объём / стоимость». Сначала разбор и проверка, запись — отдельной кнопкой."
           >
             <Ks6aImport />
+            <p className="mt-3 text-xs text-slate-500">
+              Какая строка КС-6а на какой конструктив ложится —{' '}
+              <Link href="/closings/rules" className="text-sky-700 underline">
+                правила загрузки
+              </Link>
+              .
+            </p>
           </Card>
           <Card title="Закрыть объём за месяц вручную">
             <ClosingForm materials={selectable} targets={targetGroups} />

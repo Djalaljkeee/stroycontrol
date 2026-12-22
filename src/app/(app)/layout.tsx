@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { canView, currentUser } from '@/lib/auth';
+import { findCurrentObject } from '@/lib/objects';
 import { SECTIONS } from '@/lib/access';
 import { logout } from '@/actions/auth';
 import { MobileMenu } from '@/components/mobile-menu';
@@ -12,6 +13,7 @@ const NAV = SECTIONS.filter((s) => s.key !== 'export' && !('nav' in s && s.nav =
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await currentUser();
   if (!user) redirect('/login');
+  const object = await findCurrentObject();
   // «Контроль» объединяет две страницы вкладками: пункт есть, если видна хоть одна.
   const nav: { label: string; href: string; caption?: string }[] = NAV.flatMap((item) => {
     if (item.key === 'control') {
@@ -29,6 +31,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <Link href={user.home} className="shrink-0" title="СтройКонтроль">
             <img src="/logo.svg" alt="СтройКонтроль" width={135} height={20} className="h-5 w-auto" />
           </Link>
+          {object ? (
+            <span
+              title={[object.name, object.address].filter(Boolean).join(' · ')}
+              className="min-w-0 flex-1 truncate rounded bg-slate-100 px-2 py-1 text-sm font-medium text-slate-800 md:flex-none"
+            >
+              {object.shortName}
+            </span>
+          ) : null}
           <nav className="hidden flex-1 flex-wrap items-center gap-1 md:flex">
             {nav.map((item) => (
               <Link

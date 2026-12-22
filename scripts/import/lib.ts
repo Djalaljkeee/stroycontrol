@@ -168,6 +168,33 @@ export function splitFactAndPlan(
   return { fact, plan };
 }
 
+/** Номер строки сметы: точка в конце ('3.2.8.') в одних файлах есть, в других нет. */
+export const normalizeCode = (code: string) => code.trim().replace(/\.+$/, '');
+
+export interface Ks6aLineSpec {
+  structure: string;
+  role: 'work' | 'supply';
+  code: string;
+  marker: string | null;
+  material: string | null;
+  revisions: string[] | null;
+}
+
+/** Правила загрузки КС-6а (таблица ks6a_lines) из mapping.json. */
+export function ks6aLinesOf(mapping: Mapping): Ks6aLineSpec[] {
+  const line = (structure: string, role: Ks6aLineSpec['role'], ref: string, material: string | null, revisions?: string[]) => {
+    const [code, marker] = ref.split('#');
+    return { structure, role, code: normalizeCode(code), marker: marker ?? null, material, revisions: revisions ?? null };
+  };
+  return mapping.structures.flatMap((s) => [
+    ...s.workCodes.map((c) => line(s.code, 'work', c, null, s.revisions)),
+    ...s.supply.flatMap((sup) => [
+      line(s.code, 'supply', sup.code, sup.material, s.revisions),
+      ...Object.entries(sup.materialByRevision ?? {}).map(([rev, m]) => line(s.code, 'supply', sup.code, m, [rev])),
+    ]),
+  ]);
+}
+
 /**
  * Строка КС-6а по ссылке из mapping.json. Обычно ссылка — просто код ('3.2.8.'),
  * но в ДС5 коды стен повторяются для КЖ0 и КЖ1, и тогда к коду добавляется
@@ -175,9 +202,10 @@ export function splitFactAndPlan(
  * а не повод взять первую попавшуюся строку.
  */
 export function findKs6aRow(rows: Ks6aRow[], ref: string): Ks6aRow | null {
-  const [code, marker] = ref.split('#');
+  const [rawCode, marker] = ref.split('#');
+  const code = normalizeCode(rawCode);
   const matches = rows.filter(
-    (r) => r.code?.trim() === code && (marker == null || r.name.includes(marker)),
+    (r) => r.code != null && normalizeCode(r.code) === code && (marker == null || r.name.includes(marker)),
   );
   if (matches.length > 1) {
     throw new Error(`Строка КС-6а «${ref}» неоднозначна: ${matches.length} совпадения, уточните метку`);
