@@ -23,7 +23,7 @@ export const WRITE_SECTIONS = [
   { key: 'allocate', label: 'Разнесение прихода по конструкциям', needs: 'deliveries' },
   { key: 'pours', label: 'Журнал бетонных работ', needs: 'pours' },
   { key: 'closings', label: 'Выполнение (КС-6а)', needs: 'closings' },
-  { key: 'baselines', label: 'Базы сравнения', needs: 'structures' },
+  { key: 'baselines', label: 'Дерево объекта и базы сравнения', needs: 'structures' },
 ] as const;
 
 export type WriteSection = (typeof WRITE_SECTIONS)[number]['key'];

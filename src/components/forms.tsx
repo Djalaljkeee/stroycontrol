@@ -58,17 +58,20 @@ export function TargetSelect({
 export function ActionForm({
   action,
   submitLabel,
+  narrow = false,
   children,
 }: {
   action: (prev: ActionState, formData: FormData) => Promise<ActionState>;
   submitLabel: string;
+  /** Форма стоит в узкой панели: не больше двух полей в ряд. */
+  narrow?: boolean;
   children: React.ReactNode;
 }) {
   const [state, formAction, pending] = useActionState<ActionState, FormData>(action, {});
 
   return (
     <form action={formAction} className="space-y-3">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{children}</div>
+      <div className={`grid gap-3 sm:grid-cols-2 ${narrow ? '' : 'lg:grid-cols-3'}`}>{children}</div>
       <div className="flex items-center gap-3">
         <button
           type="submit"
