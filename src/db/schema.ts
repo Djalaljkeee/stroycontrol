@@ -109,14 +109,22 @@ export const objects = pgTable('objects', {
 
 const objectRef = () => integer('object_id').notNull().references(() => objects.id, { onDelete: 'restrict' });
 
+/** Код или GUID записи в 1С: ключ сопоставления при обмене. Пусто — не сопоставлена. */
+const externalCode = () => text('external_code');
+/** false — запись скрыта из форм ввода; в прежних документах она остаётся. */
+const isActive = () => boolean('is_active').notNull().default(true);
+
 /** Организации — общие на все объекты: один субподрядчик работает на нескольких. */
 export const organizations = pgTable('organizations', {
   id: serial('id').primaryKey(),
   name: text('name').notNull(),
   inn: text('inn'),
   note: text('note'),
+  externalCode: externalCode(),
+  isActive: isActive(),
 }, (t) => [
   uniqueIndex('organizations_inn_key').on(t.inn),
+  uniqueIndex('organizations_external_code_key').on(t.externalCode),
   check('organizations_inn_check', sql`${t.inn} ~ '^([0-9]{10}|[0-9]{12})$'`),
 ]);
 
@@ -211,6 +219,28 @@ export const structureNodes = pgTable('structure_nodes', {
 // Справочники
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Единицы измерения: код — то, что печатается после числа ('м3', 'т'). */
+export const units = pgTable('units', {
+  code: text('code').primaryKey(),
+  name: text('name').notNull(),
+  /** Код по ОКЕИ: его требуют УПД и обмен с 1С. */
+  okei: text('okei'),
+}, (t) => [
+  uniqueIndex('units_okei_key').on(t.okei),
+]);
+
+/** Виды работ для журнала работ и субподрядных договоров. */
+export const workTypes = pgTable('work_types', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  unit: text('unit').notNull().references(() => units.code, { onDelete: 'restrict' }),
+  externalCode: externalCode(),
+  isActive: isActive(),
+}, (t) => [
+  uniqueIndex('work_types_name_key').on(t.name),
+  uniqueIndex('work_types_external_code_key').on(t.externalCode),
+]);
+
 /**
  * Позиция учёта.
  *
@@ -219,15 +249,17 @@ export const structureNodes = pgTable('structure_nodes', {
  * диаметру и классу (8-А240 … 32-А500) — ровно как на листе «приходы».
  * Приход и склад ведутся по SKU, базы сравнения (смета/ДС) — по агрегату,
  * потому что смета арматуру по диаметрам не расписывает.
+ * Прочие материалы (`kind = 'other'`) пока только приходуются: проектных
+ * объёмов и норм расхода у них нет, в перерасход они не попадают.
  */
 export const materials = pgTable('materials', {
   id: serial('id').primaryKey(),
   code: text('code').notNull(),
   name: text('name').notNull(),
-  /** 'concrete' | 'rebar' */
+  /** 'concrete' | 'rebar' | 'other' */
   kind: text('kind').notNull(),
-  /** 'м3' | 'т' */
-  unit: text('unit').notNull(),
+  /** Не меняется после создания: в ней записаны приходы и объёмы. */
+  unit: text('unit').notNull().references(() => units.code, { onDelete: 'restrict' }),
   /** Для бетона: 'В7,5' | 'В15' | 'В25' | 'В30'. */
   concreteClass: text('concrete_class'),
   /** Для арматурного SKU: диаметр в мм и класс стали. */
@@ -237,9 +269,12 @@ export const materials = pgTable('materials', {
   isAggregate: boolean('is_aggregate').notNull().default(false),
   /** SKU ссылается на свой агрегат. */
   aggregateId: integer('aggregate_id').references((): AnyPgColumn => materials.id, { onDelete: 'set null' }),
+  externalCode: externalCode(),
+  isActive: isActive(),
 }, (t) => [
   uniqueIndex('materials_code_key').on(t.code),
-  check('materials_kind_check', sql`${t.kind} in ('concrete','rebar')`),
+  uniqueIndex('materials_external_code_key').on(t.externalCode),
+  check('materials_kind_check', sql`${t.kind} in ('concrete','rebar','other')`),
 ]);
 
 /**
@@ -485,7 +520,7 @@ export const deliveries = pgTable('deliveries', {
   tierId: integer('tier_id'),
   pourId: integer('pour_id'),
   ttnNumber: text('ttn_number'),
-  supplier: text('supplier'),
+  supplierId: integer('supplier_id').references(() => organizations.id, { onDelete: 'restrict' }),
   unitPrice: money('unit_price'),
   /** true у импортированных приходов бетона без привязки к захватке. */
   needsAllocation: boolean('needs_allocation').notNull().default(false),

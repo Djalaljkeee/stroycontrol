@@ -29,6 +29,7 @@ vi.mock('next/headers', () => ({
     set: (_key: string, value: string) => void (request.object = value),
   }),
 }));
+vi.mock('next/cache', () => ({ revalidatePath: () => {} }));
 vi.mock('@/lib/auth', () => {
   const user = { id: 1, name: 'Тест', roleName: 'Администратор', home: '/control', view: [], write: [] };
   const allow = async () => user;
@@ -230,6 +231,56 @@ describe.skipIf(!hasDb)('эталон на снимке ЛПК', () => {
     });
   });
 
+  it('справочники: новые записи не двигают цифры ЛПК, скрытые пропадают из форм', async () => {
+    const c = await import('@/actions/catalog');
+    const { createDelivery } = await import('@/actions/records');
+    const { default: Deliveries } = await import('@/app/(app)/deliveries/page');
+    const { default: Catalog } = await import('@/app/(app)/catalog/page');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    // Сам список материалов в эталоне есть — он вырастет, а цифры нет.
+    const withoutMaterials = async () => ({ ...reportDigest(await buildReport(lpk)), materials: null });
+    const form = (v: Record<string, string>) => {
+      const f = new FormData();
+      for (const [k, x] of Object.entries(v)) f.set(k, x);
+      return f;
+    };
+    expect(await c.createMaterial({}, form({ kind: 'concrete', concreteClass: 'В35', externalCode: '00-35' }))).toEqual({ ok: 'Добавлено: Бетон В35' });
+    expect(await c.createMaterial({}, form({ kind: 'concrete', concreteClass: 'В25' }))).toEqual({ error: 'Материал «Бетон В25» уже есть' });
+    expect(await c.createMaterial({}, form({ kind: 'rebar', rebarDiameter: '6', rebarClass: 'А240', externalCode: '00-35' }))).toEqual({ error: 'Код 1С «00-35» уже есть: Бетон В35' });
+    expect((await c.createMaterial({}, form({ kind: 'rebar', rebarDiameter: '40', rebarClass: 'А500' }))).ok).toBeTruthy();
+    expect((await c.createMaterial({}, form({ kind: 'other', name: 'Мембрана', unit: 'м2' }))).ok).toBeTruthy();
+    expect(await c.createMaterial({}, form({ kind: 'other', name: 'Клей', unit: 'вёдра' }))).toEqual({ error: 'Выберите единицу измерения' });
+    expect((await c.createOrganization({}, form({ name: 'Бетонный завод', inn: '7707083893' }))).ok).toBeTruthy();
+    expect((await c.createOrganization({}, form({ name: 'Другой', inn: '7707083894' }))).error).toMatch('ИНН');
+    expect((await c.createWorkType({}, form({ name: 'Кладка', unit: 'м3' }))).ok).toBeTruthy();
+    expect((await c.createUnit({}, form({ code: 'М3', name: 'куб' }))).error).toMatch('уже есть');
+    expect(await withoutMaterials()).toEqual({ ...digest, materials: null });
+
+    // Приход прочего материала с поставщиком: виден в списке, перерасход не меняет.
+    const [mat] = await sql`select id from materials where name = 'Мембрана'`;
+    const [org] = await sql`select id from organizations where inn = '7707083893'`;
+    const [slab] = await sql`select id from structures where object_id = ${lpk} and code = '3.1-slab'`;
+    const delivery = { date: '2026-12-22', materialId: String(mat.id), quantity: '120,5', target: `s:${slab.id}` };
+    expect(await createDelivery({}, form({ ...delivery, supplierId: '99999' }))).toEqual({ error: 'Поставщик не найден в справочнике' });
+    expect((await createDelivery({}, form({ ...delivery, supplierId: String(org.id) }))).ok).toMatch('120.5 м2');
+    const { overrun, summary } = reportDigest(await buildReport(lpk));
+    expect({ overrun, summary }).toEqual({ overrun: digest.overrun, summary: digest.summary });
+
+    const page = async () => renderToStaticMarkup(await Deliveries());
+    expect(await page()).toMatch(/<td>Мембрана<\/td><td>120,50?<\/td><td>м2<\/td><td>—<\/td><td>Бетонный завод<\/td>/);
+    const option = '>Мембрана</option>';
+    expect(await page()).toContain(option);
+    expect(await c.editMaterial({}, form({ id: String(mat.id), name: 'Мембрана' }))).toEqual({ ok: 'Сохранено' });
+    expect(await page()).not.toContain(option);
+    for (const tab of ['materials', 'organizations', 'works', 'units']) {
+      const html = renderToStaticMarkup(await Catalog({ searchParams: Promise.resolve({ tab, id: String(mat.id) }) }));
+      expect(html).toContain({ materials: 'Мембрана (скрыт)', organizations: '7707083893', works: 'Кладка', units: '113' }[tab]!.split(' ')[0]);
+    }
+    await sql`delete from deliveries where material_id = ${mat.id}`;
+    await sql`delete from materials where code in ('CONCRETE_B35', 'REBAR_40_A500') or kind = 'other'`;
+    expect(reportDigest(await buildReport(lpk))).toEqual(digest);
+  }, 30_000);
+
   it('объект из формы пустой, и на нём открываются все страницы', async () => {
     const { createObject } = await import('@/actions/objects');
     const form = new FormData();
@@ -243,7 +294,7 @@ describe.skipIf(!hasDb)('эталон на снимке ЛПК', () => {
     const pages = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('page.tsx'));
     const rendered: string[] = [];
     for (const path of pages) {
-      if (/users|account|issues/.test(path)) continue; // не про объект
+      if (/users|account|issues|catalog/.test(path)) continue; // не про объект
       const html = renderToStaticMarkup(await (await import(/* @vite-ignore */ join(root, path))).default({ searchParams: Promise.resolve({}) }));
       expect(html, path).not.toMatch(/NaN|Infinity|undefined/);
       if (!path.startsWith('objects')) expect(html, path).not.toContain('Плита перекрытия на отм.');

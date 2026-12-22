@@ -1,6 +1,7 @@
 // Без 'server-only': модуль используется и серверными компонентами, и скриптами
 // проверки/экспорта, запускаемыми через tsx. От попадания в клиентский бандл
 // защищает импорт '@/db', который требует DATABASE_URL.
+import { compareMaterials } from './materials';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import {
@@ -197,7 +198,7 @@ export async function buildReport(objectId: number): Promise<Report> {
   ] = await Promise.all([
     db.select().from(structures).where(eq(structures.objectId, objectId)).orderBy(structures.sortOrder),
     db.select().from(tiers).where(eq(tiers.objectId, objectId)).orderBy(tiers.sortOrder),
-    db.select().from(materials).orderBy(materials.id),
+    db.select().from(materials),
     db.select().from(baselines).where(eq(baselines.objectId, objectId)),
     db.select().from(norms).where(eq(norms.objectId, objectId)),
     db.select().from(prices).where(eq(prices.objectId, objectId)),
@@ -207,7 +208,7 @@ export async function buildReport(objectId: number): Promise<Report> {
     db.select().from(closings).where(eq(closings.objectId, objectId)),
   ]);
 
-  const materialList: MaterialInfo[] = materialRows.map((m) => ({
+  const materialList: MaterialInfo[] = materialRows.sort(compareMaterials).map((m) => ({
     id: m.id,
     code: m.code,
     name: m.name,

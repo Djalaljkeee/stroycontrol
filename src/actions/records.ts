@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db';
-import { auditLog, closings, deliveries, materials, pours, structures, tiers } from '@/db/schema';
+import { auditLog, closings, deliveries, materials, organizations, pours, structures, tiers } from '@/db/schema';
 import { requireWrite } from '@/lib/auth';
 import { currentObject } from '@/lib/objects';
 import { parseTarget } from '@/lib/targets';
@@ -179,7 +179,10 @@ const deliverySchema = z.object({
   quantity: decimal,
   target: z.string().min(1, 'Выберите конструктив'),
   ttnNumber: z.string().trim().optional(),
-  supplier: z.string().trim().optional(),
+  supplierId: z
+    .union([z.literal(''), z.coerce.number().int().positive()])
+    .optional()
+    .transform((v) => v || null),
   /** Оси, захватка словами — всё, что не помещается в справочник конструктивов. */
   note: z.string().trim().optional(),
 });
@@ -211,6 +214,10 @@ export async function createDelivery(_prev: ActionState, formData: FormData): Pr
   if (material.kind === 'rebar' && material.isAggregate) {
     return fail('Приход арматуры вводится по конкретному диаметру, а не общей позицией');
   }
+  if (v.supplierId != null) {
+    const [supplier] = await db.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, v.supplierId));
+    if (!supplier) return fail('Поставщик не найден в справочнике');
+  }
 
   const [row] = await db
     .insert(deliveries)
@@ -222,7 +229,7 @@ export async function createDelivery(_prev: ActionState, formData: FormData): Pr
       structureId: target.structureId,
       tierId: target.tierId,
       ttnNumber: v.ttnNumber || null,
-      supplier: v.supplier || null,
+      supplierId: v.supplierId,
       note: v.note || null,
       createdBy: user.id,
     })

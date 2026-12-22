@@ -12,6 +12,7 @@ export const SECTIONS = [
   { key: 'balance', label: 'Остатки', href: '/balance', hint: 'склад и остаточная таблица' },
   { key: 'structures', label: 'Конструктивы', href: '/structures', hint: 'дерево договора с базами' },
   { key: 'revisions', label: 'Редакции', href: '/revisions', hint: 'ДС и выпуски КЖ', nav: false },
+  { key: 'catalog', label: 'Справочники', href: '/catalog', hint: 'материалы, виды работ, единицы, контрагенты', nav: false },
   { key: 'export', label: 'Выгрузка в Excel', href: '/api/export', hint: 'скачать всё в xlsx' },
   { key: 'users', label: 'Учётные записи', href: '/users', hint: 'пользователи и роли — права администратора', nav: false },
 ] as const;
@@ -24,6 +25,7 @@ export const WRITE_SECTIONS = [
   { key: 'pours', label: 'Журнал бетонных работ', needs: 'pours' },
   { key: 'closings', label: 'Выполнение (КС-6а)', needs: 'closings' },
   { key: 'baselines', label: 'Дерево объекта и базы сравнения', needs: 'structures' },
+  { key: 'catalog', label: 'Справочники', needs: 'catalog' },
 ] as const;
 
 export type WriteSection = (typeof WRITE_SECTIONS)[number]['key'];
