@@ -1,5 +1,6 @@
 import { canView, currentUser } from '@/lib/auth';
 import { buildWorkbook } from '@/lib/export';
+import { currentObject } from '@/lib/objects';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,9 +10,10 @@ export async function GET() {
   if (!user) return new Response('Требуется вход в систему', { status: 401 });
   if (!canView(user, 'export')) return new Response('Нет доступа к выгрузке', { status: 403 });
 
-  const wb = await buildWorkbook();
+  const object = await currentObject();
+  const wb = await buildWorkbook(object.id);
   const buffer = await wb.xlsx.writeBuffer();
-  const name = `stroycontrol-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const name = `stroycontrol-${object.code}-${new Date().toISOString().slice(0, 10)}.xlsx`;
 
   return new Response(buffer as ArrayBuffer, {
     headers: {

@@ -7,6 +7,7 @@ import './env';
 import { writeFileSync } from 'node:fs';
 import { sql } from '../src/db';
 import { buildReport, type TierRow } from '../src/lib/report';
+import { currentObject } from '../src/lib/objects';
 import { loadDeliveries, loadMapping, normalizeName, type DeliveryTarget } from './import/lib';
 
 const EPS = 0.01;
@@ -14,7 +15,7 @@ const EPS = 0.01;
 async function main() {
   const mapping = loadMapping();
   const sheet = loadDeliveries();
-  const report = await buildReport();
+  const report = await buildReport((await currentObject()).id);
 
   const rowToMaterial = new Map<string, string>();
   for (const c of mapping.materials.concrete) {

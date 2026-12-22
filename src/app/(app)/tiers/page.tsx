@@ -2,6 +2,7 @@ import { buildReport, type MaterialInfo, type TierRow } from '@/lib/report';
 import { coeff, num, signed } from '@/lib/format';
 import { Card, Empty } from '@/components/ui';
 import { requirePage } from '@/lib/auth';
+import { currentObject } from '@/lib/objects';
 
 export const dynamic = 'force-dynamic';
 
@@ -61,7 +62,8 @@ function RowsTable({ rows, showSku }: { rows: TierRow[]; showSku: boolean }) {
 
 export default async function TiersPage() {
   await requirePage('tiers');
-  const report = await buildReport();
+  const object = await currentObject();
+  const report = await buildReport(object.id);
   const unallocated = [...report.unallocatedIncoming.entries()].filter(([, q]) => Math.abs(q) > 0.0005);
   const materialById = new Map(report.materials.map((m) => [m.id, m]));
 

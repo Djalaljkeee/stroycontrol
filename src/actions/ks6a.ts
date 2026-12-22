@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { db } from '@/db';
 import { auditLog, closings, issues, materials, structures, tiers } from '@/db/schema';
 import { requireWrite } from '@/lib/auth';
+import { currentObject } from '@/lib/objects';
 import { parseKs6aWorkbook, planSheet, sheetMeta, type PlannedMonth } from '@/lib/ks6a';
 
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -54,10 +55,11 @@ export async function previewKs6a(_prev: Ks6aPreview, formData: FormData): Promi
     return { error: 'В файле нет листа с таблицей КС-6а (шапка «№ п/п», помесячные колонки «объем / стоимость»)' };
   }
 
+  const object = await currentObject();
   const [structureRows, materialRows, closingRows] = await Promise.all([
-    db.select({ code: structures.code, name: structures.name }).from(structures),
+    db.select({ code: structures.code, name: structures.name }).from(structures).where(eq(structures.objectId, object.id)),
     db.select({ code: materials.code, name: materials.name }).from(materials),
-    db.select({ period: closings.period, source: closings.source }).from(closings),
+    db.select({ period: closings.period, source: closings.source }).from(closings).where(eq(closings.objectId, object.id)),
   ]);
   const existing: NonNullable<Ks6aPreview['existing']> = {};
   for (const c of closingRows) {
@@ -113,10 +115,14 @@ export async function applyKs6a(_prev: Ks6aPreview, formData: FormData): Promise
   if (!parsed.success) return { error: parsed.error.issues[0]!.message };
   const v = parsed.data;
 
+  const object = await currentObject();
   const [structureRows, materialRows, tierRows] = await Promise.all([
-    db.select({ id: structures.id, code: structures.code, tierId: structures.tierId }).from(structures),
+    db
+      .select({ id: structures.id, code: structures.code, tierId: structures.tierId })
+      .from(structures)
+      .where(eq(structures.objectId, object.id)),
     db.select({ id: materials.id, code: materials.code }).from(materials),
-    db.select({ id: tiers.id, fromClosings: tiers.consumptionFromClosings }).from(tiers),
+    db.select({ id: tiers.id, fromClosings: tiers.consumptionFromClosings }).from(tiers).where(eq(tiers.objectId, object.id)),
   ]);
   const structureByCode = new Map(structureRows.map((s) => [s.code, s]));
   const materialByCode = new Map(materialRows.map((m) => [m.code, m.id]));
@@ -130,12 +136,13 @@ export async function applyKs6a(_prev: Ks6aPreview, formData: FormData): Promise
   const document = v.document || `КС-6а ${v.revision}`;
   let proxy = 0;
   await db.transaction(async (tx) => {
-    await tx.delete(closings).where(and(eq(closings.period, v.period), eq(closings.source, 'ks6a')));
-    await tx.delete(issues).where(and(eq(issues.date, v.period), eq(issues.source, 'ks6a')));
+    await tx.delete(closings).where(and(eq(closings.objectId, object.id), eq(closings.period, v.period), eq(closings.source, 'ks6a')));
+    await tx.delete(issues).where(and(eq(issues.objectId, object.id), eq(issues.date, v.period), eq(issues.source, 'ks6a')));
     for (const r of v.rows) {
       const s = structureByCode.get(r.target)!;
       const materialId = materialByCode.get(r.material)!;
       await tx.insert(closings).values({
+        objectId: object.id,
         period: v.period,
         structureId: s.id,
         materialId,
@@ -150,6 +157,7 @@ export async function applyKs6a(_prev: Ks6aPreview, formData: FormData): Promise
       // ушло в конструктив» нет, списание берётся по закрытому объёму — как в импорте.
       if (s.tierId != null && fromClosings.has(s.tierId)) {
         await tx.insert(issues).values({
+          objectId: object.id,
           date: v.period,
           materialId,
           quantity: String(r.quantity),
@@ -163,6 +171,7 @@ export async function applyKs6a(_prev: Ks6aPreview, formData: FormData): Promise
       }
     }
     await tx.insert(auditLog).values({
+      objectId: object.id,
       userId: user.id,
       action: 'import',
       entity: 'closing',

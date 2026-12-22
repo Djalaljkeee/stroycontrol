@@ -44,7 +44,9 @@ describe.skipIf(!hasDb)('эталон на снимке ЛПК', () => {
   const base = process.env.DATABASE_URL!;
   const name = `${new URL(base || 'postgres://x/stroycontrol').pathname.slice(1)}_snapshot`;
   let digest: ReturnType<typeof reportDigest>;
-  let sql: (typeof import('@/db'))['sql'] | undefined;
+  let sql: (typeof import('@/db'))['sql'];
+  let buildReport: (typeof import('@/lib/report'))['buildReport'];
+  let lpk: number;
 
   beforeAll(async () => {
     await admin(base, async (a) => {
@@ -69,8 +71,9 @@ describe.skipIf(!hasDb)('эталон на снимке ЛПК', () => {
     process.env.DATABASE_URL = url;
     const db = await import('@/db');
     sql = db.sql;
-    const { buildReport } = await import('@/lib/report');
-    digest = reportDigest(await buildReport());
+    ({ buildReport } = await import('@/lib/report'));
+    [{ id: lpk }] = await sql`select id from objects where code = 'lpk'`;
+    digest = reportDigest(await buildReport(lpk));
   }, 180_000);
 
   afterAll(async () => {
@@ -80,5 +83,123 @@ describe.skipIf(!hasDb)('эталон на снимке ЛПК', () => {
 
   it('отчёт совпадает с эталоном', async () => {
     await expect(JSON.stringify(digest, null, 1) + '\n').toMatchFileSnapshot('../fixtures/lpk-snapshot.digest.json');
+  });
+
+  it('миграция завела договор с соглашениями и дерево узлов', async () => {
+    const contracts = await sql`
+      select c.kind, c.number, p.number as parent from contracts c left join contracts p on p.id = c.parent_id
+      where c.object_id = ${lpk} order by c.effective_from nulls first`;
+    expect(contracts.map((c) => [c.kind, c.number, c.parent])).toEqual([
+      ['main', '05/02-06/2026', null],
+      ['amendment', 'ДС2', '05/02-06/2026'],
+      ['amendment', 'ДС3', '05/02-06/2026'],
+      ['amendment', 'ДС5', '05/02-06/2026'],
+    ]);
+
+    const [lost] = await sql`
+      select (select count(*)::int from tiers where node_id is null) as tiers,
+             (select count(*)::int from structures where tier_id is not null and node_id is null) as structures`;
+    expect(lost).toEqual({ tiers: 0, structures: 0 });
+
+    // Поддерево этажа одним условием по path — ровно конструктивы этого этажа.
+    const [floor] = await sql`select t.id, n.path from tiers t join structure_nodes n on n.id = t.node_id where t.code = 'T2'`;
+    const inTree = await sql`select code from structure_nodes where path like ${floor.path + '_%'} order by code`;
+    const inTier = await sql`select code from structures where tier_id = ${floor.id} order by code`;
+    expect(inTree.length).toBeGreaterThan(0);
+    expect(inTree.map((r) => r.code)).toEqual(inTier.map((r) => r.code));
+  });
+
+  it('повторная сборка узлов из справочников даёт то же дерево, что миграция', async () => {
+    const tree = () => sql`select id, parent_id, type, code, name, kind, level_from, level_to, path, sort_order
+      from structure_nodes where object_id = ${lpk} order by id`;
+    const before = [...(await tree())];
+    const { syncNodes } = await import('@/lib/nodes');
+    expect(await syncNodes(lpk)).toBe(before.length);
+    expect([...(await tree())]).toEqual(before);
+  });
+
+  describe('второй объект в той же базе', () => {
+    let other: number;
+    let otherSlab: number;
+    let concrete: number;
+
+    beforeAll(async () => {
+      // Коды нарочно совпадают с ЛПК: '3.1-slab' и 'T1' есть на каждой стройке.
+      [{ id: other }] = await sql`insert into objects (code, name, short_name) values ('sklad', 'Склад', 'Склад') returning id`;
+      [{ id: concrete }] = await sql`select id from materials where code = 'CONCRETE_B25' or concrete_class = 'В25' limit 1`;
+      const [{ id: tier }] = await sql`
+        insert into tiers (object_id, code, name, stage) values (${other}, 'T1', 'Этаж 1', 'КЖ1') returning id`;
+      const [{ id: root }] = await sql`
+        insert into structures (object_id, code, name, kind) values (${other}, 'ЛПК', 'Склад', 'object') returning id`;
+      [{ id: otherSlab }] = await sql`
+        insert into structures (object_id, parent_id, code, name, kind, tier_id)
+        values (${other}, ${root}, '3.1-slab', 'Плита склада', 'slab', ${tier}) returning id`;
+      await sql`insert into baselines (object_id, structure_id, material_id, source, revision, design_quantity, effective_from)
+        values (${other}, ${otherSlab}, ${concrete}, 'project', 'КЖ', 100, '2027-01-01'),
+               (${other}, ${otherSlab}, ${concrete}, 'contract', 'ДС9', 100, '2027-01-01')`;
+      await sql`insert into prices (object_id, material_id, layer, value, revision) values (${other}, ${concrete}, 'cost', 1, 'ресурсная')`;
+      await sql`insert into deliveries (object_id, date, material_id, quantity, structure_id, tier_id)
+        values (${other}, '2027-01-02', ${concrete}, 7, ${otherSlab}, ${tier}), (${other}, '2027-01-03', ${concrete}, 3, null, null)`;
+      await sql`insert into closings (object_id, period, structure_id, material_id, quantity, design_quantity)
+        values (${other}, '2027-01-31', ${otherSlab}, ${concrete}, 5, 5)`;
+    });
+
+    it('не меняет ни одной цифры ЛПК', async () => {
+      expect(reportDigest(await buildReport(lpk))).toEqual(digest);
+    });
+
+    it('считается только по своим данным', async () => {
+      const report = await buildReport(other);
+      expect(report.structures.map((s) => s.name)).toEqual(['Склад', 'Плита склада']);
+      expect(report.totals.map((c) => [c.material.id, c.baseDesign, c.balance.incoming, c.closed, c.unitCost])).toEqual([
+        [concrete, 100, 10, 5, 1],
+      ]);
+    });
+
+    it('база не принимает ссылку на конструктив, этаж или узел чужого объекта', async () => {
+      const [lpkSlab] = await sql`select id, tier_id, node_id from structures where object_id = ${lpk} and code = '3.1-slab'`;
+      const rejected = (q: Promise<unknown>) => expect(q).rejects.toMatchObject({ code: '23503' });
+      await rejected(sql`insert into deliveries (object_id, date, material_id, quantity, structure_id)
+        values (${other}, '2027-01-02', ${concrete}, 1, ${lpkSlab.id})`.execute());
+      await rejected(sql`insert into deliveries (object_id, date, material_id, quantity, tier_id)
+        values (${other}, '2027-01-02', ${concrete}, 1, ${lpkSlab.tier_id})`.execute());
+      await rejected(sql`update structures set node_id = ${lpkSlab.node_id} where id = ${otherSlab}`.execute());
+      await rejected(sql`insert into structure_nodes (object_id, parent_id, type, code, name)
+        values (${other}, ${lpkSlab.node_id}, 'zone', 'z', 'z')`.execute());
+      await rejected(sql`update structures set object_id = ${other}, code = 'x' where id = ${lpkSlab.id}`.execute());
+    });
+
+    it('удаление захватки отвязывает приход, но оставляет его в объекте', async () => {
+      const [pour] = await sql`insert into pours (object_id, structure_id, label, poured_at, design_volume_m3, concrete_material_id)
+        values (${other}, ${otherSlab}, 'з1', '2027-01-05', 1, ${concrete}) returning id`;
+      const [d] = await sql`insert into deliveries (object_id, date, material_id, quantity, pour_id)
+        values (${other}, '2027-01-05', ${concrete}, 1, ${pour.id}) returning id`;
+      await sql`delete from pours where id = ${pour.id}`;
+      expect(await sql`select object_id, pour_id from deliveries where id = ${d.id}`).toMatchObject([
+        { object_id: other, pour_id: null },
+      ]);
+    });
+
+    it('перенос узла двигает path всего поддерева, кольцо запрещено', async () => {
+      const add = async (parent: number | null, type: string, code: string): Promise<number> =>
+        (await sql`insert into structure_nodes (object_id, parent_id, type, code, name, path)
+          values (${other}, ${parent}, ${type}, ${code}, ${code}, 'мусор из запроса') returning id`)[0].id;
+      const a = await add(null, 'building', 'А');
+      const b = await add(null, 'building', 'Б');
+      const floor = await add(a, 'floor', 'А-1');
+      const zone = await add(floor, 'zone', 'А-1-1');
+      const slab = await add(zone, 'element', 'А-1-1-плита');
+      const path = async (id: number) => (await sql`select path from structure_nodes where id = ${id}`)[0].path;
+
+      expect(await path(slab)).toBe(`/${a}/${floor}/${zone}/${slab}/`);
+      await sql`update structure_nodes set parent_id = ${b} where id = ${floor}`;
+      expect(await path(slab)).toBe(`/${b}/${floor}/${zone}/${slab}/`);
+      await expect(sql`update structure_nodes set parent_id = ${zone} where id = ${floor}`.execute()).rejects.toMatchObject({
+        code: '23514',
+      });
+      await expect(sql`update structure_nodes set parent_id = id where id = ${b}`.execute()).rejects.toMatchObject({
+        code: '23514',
+      });
+    });
   });
 });

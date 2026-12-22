@@ -15,20 +15,23 @@
  * IMPORT_ALL_FORCE=yes-wipe-manual и никогда при NODE_ENV=production.
  */
 import '../env';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db, sql } from '../../src/db';
 import {
   baselines,
   closings,
+  contracts,
   deliveries,
   issues,
   materials,
   norms,
+  objects,
   pours,
   prices,
   structures,
   tiers,
 } from '../../src/db/schema';
+import { syncNodes } from '../../src/lib/nodes';
 import { K_CONCRETE, K_REBAR } from '../../src/domain/norms';
 import {
   findKs6aRow,
@@ -68,6 +71,9 @@ async function guardNonEmpty() {
   );
 }
 
+/** Договор подряда ЛПК; дата и стороны в исходных файлах не указаны. */
+const MAIN_CONTRACT = '05/02-06/2026';
+
 async function main() {
   await guardNonEmpty();
   const mapping = loadMapping();
@@ -87,19 +93,31 @@ async function main() {
   const inRevision = (s: Mapping['structures'][number], revision: string) =>
     !s.revisions || s.revisions.includes(revision);
 
+  // Весь импорт — про один объект: остальные в базе он не трогает.
+  const objectValues = {
+    name: mapping.object.name,
+    shortName: mapping.object.code,
+    address: 'г. Москва, г. Зеленоград, проспект Генерала Алексеева, 50Б',
+  };
+  const [{ id: objectId }] = await db
+    .insert(objects)
+    .values({ code: 'lpk', ...objectValues })
+    .onConflictDoUpdate({ target: objects.code, set: objectValues })
+    .returning({ id: objects.id });
+
   console.log('\n=== 0. Удаление импортированного факта ===');
   // Сначала записи, ссылающиеся на захватки и конструктивы, потом сами захватки.
   // Ручной ввод не трогаем — у него source='manual'.
-  await db.delete(issues).where(inArray(issues.source, IMPORTED_SOURCES));
-  await db.delete(deliveries).where(inArray(deliveries.source, IMPORTED_SOURCES));
-  await db.delete(closings).where(inArray(closings.source, IMPORTED_SOURCES));
+  await db.delete(issues).where(and(eq(issues.objectId, objectId), inArray(issues.source, IMPORTED_SOURCES)));
+  await db.delete(deliveries).where(and(eq(deliveries.objectId, objectId), inArray(deliveries.source, IMPORTED_SOURCES)));
+  await db.delete(closings).where(and(eq(closings.objectId, objectId), inArray(closings.source, IMPORTED_SOURCES)));
   // Псевдозахватки «КС-6а <месяц>» прежнего импорта: выполнение теперь берётся
   // из процентовки, а не из захваток.
-  await db.delete(pours).where(eq(pours.note, 'ks6a'));
+  await db.delete(pours).where(and(eq(pours.objectId, objectId), eq(pours.note, 'ks6a')));
 
   console.log('\n=== 1. Материалы и цены ===');
 
-  await db.delete(prices);
+  await db.delete(prices).where(eq(prices.objectId, objectId));
   const materialId = new Map<string, number>();
 
   for (const c of mapping.materials.concrete) {
@@ -170,6 +188,7 @@ async function main() {
 
   for (const [code, value] of contractPrice) {
     await db.insert(prices).values({
+      objectId,
       materialId: materialId.get(code)!,
       layer: 'contract',
       value: String(value),
@@ -181,6 +200,7 @@ async function main() {
     const codes = code === 'REBAR' ? [code, ...mapping.materials.rebarSkus.map((s) => s.code)] : [code];
     for (const c of codes) {
       await db.insert(prices).values({
+        objectId,
         materialId: materialId.get(c)!,
         layer: 'cost',
         value: String(value),
@@ -197,6 +217,7 @@ async function main() {
   let tierOrder = 0;
   for (const t of mapping.tiers) {
     const values = {
+      objectId,
       code: t.code,
       name: t.name,
       stage: t.stage,
@@ -208,7 +229,7 @@ async function main() {
     const [row] = await db
       .insert(tiers)
       .values(values)
-      .onConflictDoUpdate({ target: tiers.code, set: values })
+      .onConflictDoUpdate({ target: [tiers.objectId, tiers.code], set: values })
       .returning({ id: tiers.id });
     tierId.set(t.code, row.id);
   }
@@ -239,8 +260,8 @@ async function main() {
     };
     const [row] = await db
       .insert(structures)
-      .values({ code: v.code, ...set })
-      .onConflictDoUpdate({ target: structures.code, set })
+      .values({ objectId, code: v.code, ...set })
+      .onConflictDoUpdate({ target: [structures.objectId, structures.code], set })
       .returning({ id: structures.id });
     structureId.set(v.code, row.id);
     structureTier.set(v.code, v.tier ?? null);
@@ -272,9 +293,12 @@ async function main() {
   // Конструктивы прежних версий маппинга (отметки перекрытий '-L+5,900',
   // 'Колонны на отм. −0,080' без яруса) удаляются, если на них нет ручного ввода.
   const known = new Set(structureId.keys());
-  const stale = (await db.select({ id: structures.id, code: structures.code }).from(structures)).filter(
-    (s) => !known.has(s.code),
-  );
+  const stale = (
+    await db
+      .select({ id: structures.id, code: structures.code })
+      .from(structures)
+      .where(eq(structures.objectId, objectId))
+  ).filter((s) => !known.has(s.code));
   for (const s of stale) {
     try {
       await db.delete(structures).where(eq(structures.id, s.id));
@@ -284,10 +308,13 @@ async function main() {
   }
   console.log(`  конструктивов: ${structureId.size}${stale.length ? `, удалено устаревших: ${stale.length}` : ''}`);
 
+  console.log(`  узлов дерева: ${await syncNodes(objectId)}`);
+
   console.log('\n=== 3. Нормативные коэффициенты ===');
-  await db.delete(norms);
+  await db.delete(norms).where(eq(norms.objectId, objectId));
   await db.insert(norms).values([
     {
+      objectId,
       materialKind: 'concrete',
       structureKind: null,
       kLoss: String(K_CONCRETE),
@@ -295,6 +322,7 @@ async function main() {
       note: 'Отношение объёма закупки к конструктивному: плита 1736/(1580+73), колонны 854,4/813,75, перекрытия 5067/4826.',
     },
     {
+      objectId,
       materialKind: 'rebar',
       structureKind: null,
       kLoss: String(K_REBAR),
@@ -305,7 +333,7 @@ async function main() {
   console.log(`  бетон К=${K_CONCRETE}, арматура К=${K_REBAR}`);
 
   console.log('\n=== 4. Базы сравнения ===');
-  await db.delete(baselines);
+  await db.delete(baselines).where(eq(baselines.objectId, objectId));
   let baselineCount = 0;
 
   const kOf = (material: string) => (material.startsWith('CONCRETE') ? K_CONCRETE : K_REBAR);
@@ -328,6 +356,7 @@ async function main() {
       return;
     }
     await db.insert(baselines).values({
+      objectId,
       structureId: sid ?? null,
       tierId: tid ?? null,
       materialId: mid,
@@ -510,6 +539,7 @@ async function main() {
           : (monthlyDesign.get(f.date) ?? (workRows.length === 0 ? f.volume / K_CONCRETE : null));
 
         await db.insert(closings).values({
+          objectId,
           period: f.date,
           structureId: structureId.get(target)!,
           materialId: materialId.get(material)!,
@@ -526,6 +556,7 @@ async function main() {
         // «сколько ушло в этот конструктив» нет — списание берётся по процентовке.
         if (tier && tierSpec.get(tier)?.consumptionFromClosings) {
           await db.insert(issues).values({
+            objectId,
             date: f.date,
             materialId: materialId.get(material)!,
             quantity: String(round(f.volume)),
@@ -604,6 +635,7 @@ async function main() {
     }
     for (const d of row.daily) {
       await db.insert(deliveries).values({
+        objectId,
         date: d.date,
         materialId: materialId.get(code)!,
         quantity: String(round(d.quantity)),
@@ -624,6 +656,7 @@ async function main() {
     const sid = 'structure' in c.target ? structureId.get(c.target.structure) : undefined;
     const tierCode = 'structure' in c.target ? structureTier.get(c.target.structure) : c.target.tier;
     await db.insert(deliveries).values({
+      objectId,
       date: c.date,
       materialId: materialId.get(c.material)!,
       quantity: String(c.quantity),
@@ -639,6 +672,27 @@ async function main() {
   }
   console.log(`  записей прихода: ${deliveryCount}`);
   if (skipped.size > 0) console.log(`  вне охвата пилота: ${[...skipped].join(', ')}`);
+
+  // Основной договор и соглашения к нему — по редакциям, у которых есть объёмы.
+  await db.delete(contracts).where(and(eq(contracts.objectId, objectId), eq(contracts.kind, 'amendment')));
+  await db
+    .insert(contracts)
+    .values({ objectId, kind: 'main', number: MAIN_CONTRACT })
+    .onConflictDoNothing();
+  const [main] = await db
+    .select({ id: contracts.id })
+    .from(contracts)
+    .where(and(eq(contracts.objectId, objectId), eq(contracts.kind, 'main')));
+  for (const rev of mapping.revisions.sheets) {
+    await db.insert(contracts).values({
+      objectId,
+      parentId: main.id,
+      kind: 'amendment',
+      number: rev.revision,
+      revision: rev.revision,
+      effectiveFrom: rev.effectiveFrom,
+    });
+  }
 
   console.log('\n=== 7. Сверка ===');
 
