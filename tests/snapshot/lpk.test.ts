@@ -126,6 +126,95 @@ describe.skipIf(!hasDb)('эталон на снимке ЛПК', () => {
     expect([...rows]).toEqual(ks6aLinesOf(loadMapping()));
   });
 
+  describe('правка дерева', () => {
+    let tree: typeof import('@/lib/tree');
+    let user: number;
+    const element = { levelFrom: null, levelTo: null, kind: 'columns', stage: null, contractLineId: null };
+    const state = async () => ({
+      tiers: [...(await sql`select * from tiers where object_id = ${lpk} order by id`)],
+      structures: [...(await sql`select * from structures where object_id = ${lpk} order by id`)],
+      nodes: [...(await sql`select * from structure_nodes where object_id = ${lpk} order by id`)],
+    });
+    const nodeId = async (code: string): Promise<number> =>
+      (await sql`select id from structure_nodes where object_id = ${lpk} and code = ${code}`)[0].id;
+
+    beforeAll(async () => {
+      tree = await import('@/lib/tree');
+      [{ id: user }] = await sql`select id from users order by id limit 1`;
+    });
+
+    it('перенос узлов в справочники на данных ЛПК ничего не меняет', async () => {
+      const before = await state();
+      const { db } = await import('@/db');
+      await db.transaction((tx) => tree.projectNodes(tx, lpk));
+      expect(await state()).toEqual(before);
+    });
+
+    it('новый этаж с конструктивом виден в отчёте, после удаления всё как было', async () => {
+      const before = await state();
+      const [line] = await sql`select id from structures where object_id = ${lpk} and code = '3.2-columns'`;
+      const floor = await tree.addNode(lpk, user, {
+        ...element, parentId: await nodeId('ЛПК'), type: 'floor', name: 'Техэтаж', stage: 'КЖ2', levelFrom: '+50,000',
+      });
+      const zone = await tree.addNode(lpk, user, { ...element, parentId: floor, type: 'zone', name: 'З-1' });
+      const columns = await tree.addNode(lpk, user, {
+        ...element, parentId: zone, type: 'element', name: 'Колонны техэтажа', contractLineId: line.id,
+      });
+
+      const report = await buildReport(lpk);
+      const tier = report.byTier.at(-1)!;
+      expect(tier.tier).toMatchObject({ name: 'Техэтаж', stage: 'КЖ2', levelFrom: '+50,000' });
+      expect(tier.blocks.map((b) => [b.structure.name, b.structure.parentId])).toEqual([['Колонны техэтажа', line.id]]);
+      const { totals, overrun, summary } = reportDigest(report);
+      expect({ totals, overrun, summary }).toEqual({ totals: digest.totals, overrun: digest.overrun, summary: digest.summary });
+
+      await tree.updateNode(lpk, user, columns, { name: 'Пилоны', levelFrom: '+50,000', levelTo: null, kind: 'wall' });
+      expect(await sql`select name, level, kind from structures where node_id = ${columns}`).toMatchObject([
+        { name: 'Пилоны', level: '+50,000', kind: 'wall' },
+      ]);
+      const t8 = await nodeId('T8');
+      await tree.moveNode(lpk, user, columns, t8);
+      expect(await sql`select t.code from structures s join tiers t on t.id = s.tier_id where s.node_id = ${columns}`).toMatchObject([{ code: 'T8' }]);
+
+      await expect(tree.deleteNode(lpk, user, floor)).rejects.toThrow('вложенные');
+      for (const id of [columns, zone, floor]) await tree.deleteNode(lpk, user, id);
+      expect(await state()).toEqual(before);
+    });
+
+    it('порядок этажей меняется вместе с узлами', async () => {
+      const before = await state();
+      const t2 = await nodeId('T2');
+      const order = async () => (await sql`select code from tiers where object_id = ${lpk} order by sort_order`).map((t) => t.code);
+      await tree.shiftNode(lpk, user, t2, 'up');
+      expect((await order()).slice(0, 3)).toEqual(['KJ0', 'T2', 'T1']);
+      await tree.shiftNode(lpk, user, t2, 'down');
+      expect(await state()).toEqual(before);
+    });
+
+    it('узлы с учётом не удалить и не увести на другой этаж', async () => {
+      const before = await state();
+      const slab = await nodeId('3.1-slab');
+      const other = await nodeId('T3');
+      await expect(tree.deleteNode(lpk, user, slab)).rejects.toBeInstanceOf(tree.TreeError);
+      await expect(tree.moveNode(lpk, user, slab, other)).rejects.toThrow('уже есть приход или выполнение');
+      await expect(tree.moveNode(lpk, user, other, slab)).rejects.toThrow('нельзя вложить');
+      const building = await nodeId('ЛПК');
+      await expect(tree.addNode(lpk, user, { ...element, parentId: building, type: 'element', name: 'x' })).rejects.toThrow('только');
+      expect(await state()).toEqual(before);
+    });
+
+    it('при нескольких корпусах этаж называется вместе с корпусом', async () => {
+      const [{ id: object }] = await sql`insert into objects (code, name, short_name) values ('dva', 'Два корпуса', 'ДК') returning id`;
+      const add = (parentId: number | null, type: 'building' | 'floor' | 'element', name: string) =>
+        tree.addNode(object, user, { ...element, parentId, type, name });
+      for (const b of ['Корпус А', 'Корпус Б']) await add(await add(await add(null, 'building', b), 'floor', 'Этаж 1'), 'element', 'Колонны');
+      const report = await buildReport(object);
+      expect(report.tiers.map((t) => t.name)).toEqual(['Корпус А · Этаж 1', 'Корпус Б · Этаж 1']);
+      expect(report.structures.map((s) => s.name)).toEqual(['Два корпуса', 'Колонны', 'Колонны']);
+      await expect(tree.moveNode(object, user, (await sql`select id from structure_nodes where object_id = ${object} limit 1`)[0].id, await nodeId('T1'))).rejects.toThrow('не найден');
+    });
+  });
+
   describe('второй объект в той же базе', () => {
     let other: number;
     let otherSlab: number;
