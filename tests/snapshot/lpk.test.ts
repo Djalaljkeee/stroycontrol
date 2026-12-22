@@ -14,11 +14,26 @@
  *
  * Без DATABASE_URL (нужен любой Postgres, база создаётся рядом) тест пропускается.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import postgres from 'postgres';
 import { reportDigest } from '@/lib/digest';
+
+// Страницы рендерятся без сервера Next: вошёл администратор, объект выбран в шапке.
+const request = vi.hoisted(() => ({ object: 'lpk' }));
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (key: string) => (key === 'stroycontrol_object' ? { value: request.object } : undefined),
+    set: (_key: string, value: string) => void (request.object = value),
+  }),
+}));
+vi.mock('@/lib/auth', () => {
+  const user = { id: 1, name: 'Тест', roleName: 'Администратор', home: '/control', view: [], write: [] };
+  const allow = async () => user;
+  return { currentUser: allow, requireUser: allow, requirePage: allow, requireWrite: allow, canView: () => true, canWrite: () => true };
+});
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 
@@ -214,6 +229,33 @@ describe.skipIf(!hasDb)('эталон на снимке ЛПК', () => {
       await expect(tree.moveNode(object, user, (await sql`select id from structure_nodes where object_id = ${object} limit 1`)[0].id, await nodeId('T1'))).rejects.toThrow('не найден');
     });
   });
+
+  it('объект из формы пустой, и на нём открываются все страницы', async () => {
+    const { createObject } = await import('@/actions/objects');
+    const form = new FormData();
+    for (const [k, v] of [['shortName', 'Плазма 2'], ['name', ''], ['address', '']]) form.set(k, v);
+    await expect(createObject({}, form)).rejects.toThrow('NEXT_REDIRECT');
+    expect(request.object).toBe('plazma-2');
+    expect(await createObject({}, form)).toEqual({ error: 'Объект «Плазма 2» уже есть' });
+
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const root = resolve('src/app/(app)');
+    const pages = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('page.tsx'));
+    const rendered: string[] = [];
+    for (const path of pages) {
+      if (/users|account|issues/.test(path)) continue; // не про объект
+      const html = renderToStaticMarkup(await (await import(/* @vite-ignore */ join(root, path))).default({ searchParams: Promise.resolve({}) }));
+      expect(html, path).not.toMatch(/NaN|Infinity|undefined/);
+      if (!path.startsWith('objects')) expect(html, path).not.toContain('Плита перекрытия на отм.');
+      rendered.push(path);
+    }
+    expect(rendered).toHaveLength(12);
+
+    const { buildWorkbook } = await import('@/lib/export');
+    const [{ id }] = await sql`select id from objects where code = 'plazma-2'`;
+    expect((await (await buildWorkbook(id)).xlsx.writeBuffer()).byteLength).toBeGreaterThan(1000);
+    request.object = 'lpk';
+  }, 30_000);
 
   describe('второй объект в той же базе', () => {
     let other: number;

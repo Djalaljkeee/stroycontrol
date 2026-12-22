@@ -3,10 +3,10 @@ import './env';
 import { sql } from '../src/db';
 import { buildReport } from '../src/lib/report';
 import { num, coeff, percent, moneyShort } from '../src/lib/format';
-import { currentObject } from '../src/lib/objects';
+import { firstObject } from '../src/lib/objects';
 
 async function main() {
-  const report = await buildReport((await currentObject()).id);
+  const report = await buildReport((await firstObject()).id);
 
   console.log('\n=== ОСТАТОЧНАЯ ТАБЛИЦА (объект целиком) ===\n');
   const head = [
