@@ -9,6 +9,7 @@ import { Card, Empty, VerdictBadge } from '@/components/ui';
 import { CompleteForm } from './complete';
 import { loadTargetGroups } from '@/lib/targets';
 import { buildProtection } from '@/lib/protection';
+import { compareMaterials } from '@/lib/materials';
 import { currentObject } from '@/lib/objects';
 import { ProtectionTable } from '@/components/protection';
 import { StatusControl } from './status';
@@ -24,7 +25,7 @@ export default async function PoursPage() {
     await Promise.all([
       buildReport(object.id),
       db.select().from(structures).where(eq(structures.objectId, object.id)).orderBy(structures.sortOrder),
-      db.select().from(materials).where(eq(materials.kind, 'concrete')).orderBy(materials.id),
+      db.select().from(materials).where(eq(materials.kind, 'concrete')),
       db.select().from(pours).where(eq(pours.objectId, object.id)).orderBy(desc(pours.pouredAt), desc(pours.id)),
       db.select().from(deliveries).where(eq(deliveries.objectId, object.id)),
       db.select().from(issues).where(eq(issues.objectId, object.id)),
@@ -71,7 +72,7 @@ export default async function PoursPage() {
 
       {canWrite(user, 'pours') ? (
         <Card title="Запись в журнал">
-          <CompleteForm targets={targetGroups} materials={concreteMaterials} />
+          <CompleteForm targets={targetGroups} materials={concreteMaterials.filter((m) => m.isActive).sort(compareMaterials)} />
         </Card>
       ) : null}
 

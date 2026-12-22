@@ -65,6 +65,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             </a>
           ) : null}
           <div className="hidden items-center gap-3 text-xs text-slate-500 md:flex">
+            {canView(user, 'catalog') ? (
+              <Link href="/catalog" className="hover:text-slate-900">
+                Справочники
+              </Link>
+            ) : null}
             {canView(user, 'users') ? (
               <Link href="/users" className="hover:text-slate-900">
                 Учётные записи
@@ -96,6 +101,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
                 <a href="/api/export" className="rounded px-2 py-2.5 active:bg-slate-100">
                   Выгрузить в Excel
                 </a>
+              ) : null}
+              {canView(user, 'catalog') ? (
+                <Link href="/catalog" className="rounded px-2 py-2.5 active:bg-slate-100">
+                  Справочники
+                </Link>
               ) : null}
               {canView(user, 'users') ? (
                 <Link href="/users" className="rounded px-2 py-2.5 active:bg-slate-100">

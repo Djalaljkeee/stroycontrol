@@ -1,4 +1,4 @@
-export type MaterialKind = 'concrete' | 'rebar';
+export type MaterialKind = 'concrete' | 'rebar' | 'other';
 
 export type StructureKind =
   | 'object'

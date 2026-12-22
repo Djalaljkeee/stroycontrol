@@ -1,9 +1,10 @@
 import Link from 'next/link';
-import { asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 import { db } from '@/db';
 import { ks6aLines, materials, structures } from '@/db/schema';
 import { canWrite, requirePage } from '@/lib/auth';
 import { loadRevisions } from '@/lib/ks6a-rules';
+import { compareMaterials } from '@/lib/materials';
 import { currentObject } from '@/lib/objects';
 import { deleteKs6aLine } from '@/actions/ks6a-rules';
 import { Card, Empty } from '@/components/ui';
@@ -19,7 +20,7 @@ export default async function Ks6aRulesPage() {
   const [lines, structureRows, materialRows, revisions] = await Promise.all([
     db.select().from(ks6aLines).where(eq(ks6aLines.objectId, object.id)).orderBy(asc(ks6aLines.sortOrder), asc(ks6aLines.id)),
     db.select().from(structures).where(eq(structures.objectId, object.id)).orderBy(asc(structures.sortOrder)),
-    db.select().from(materials).where(isNull(materials.aggregateId)).orderBy(asc(materials.id)),
+    db.select().from(materials).where(and(isNull(materials.aggregateId), ne(materials.kind, 'other'))),
     loadRevisions(object.id),
   ]);
   const editable = canWrite(user, 'closings');

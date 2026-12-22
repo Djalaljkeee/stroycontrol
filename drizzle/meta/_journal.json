@@ -50,6 +50,13 @@
       "when": 1797943266710,
       "tag": "0006_ks6a_lines",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797947579379,
+      "tag": "0007_catalogs",
+      "breakpoints": true
     }
   ]
 }

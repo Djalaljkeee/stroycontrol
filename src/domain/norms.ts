@@ -42,6 +42,8 @@ export function kNorm(
   );
   if (fallback) return fallback.kLoss;
 
+  // Норм по прочим материалам пока нет — потери не закладываются.
+  if (materialKind === 'other') return 1;
   return materialKind === 'concrete' ? K_CONCRETE : K_REBAR;
 }
 

@@ -8,9 +8,11 @@ import type { TargetGroup } from '@/lib/targets';
 export function DeliveryForm({
   materials,
   targets,
+  suppliers,
 }: {
   materials: { id: number; name: string; kind: string; unit: string }[];
   targets: TargetGroup[];
+  suppliers: { id: number; name: string }[];
 }) {
   const [materialId, setMaterialId] = useState<string>('');
   const material = materials.find((m) => String(m.id) === materialId);
@@ -57,8 +59,15 @@ export function DeliveryForm({
       <Field label="Номер ТТН">
         <TextInput name="ttnNumber" placeholder="ТТН-10482" />
       </Field>
-      <Field label="Поставщик">
-        <TextInput name="supplier" placeholder="БСУ" />
+      <Field label="Поставщик" hint="Нет в списке — заводится в «Справочники → Контрагенты»">
+        <Select name="supplierId" defaultValue="">
+          <option value="">не указан</option>
+          {suppliers.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </Select>
       </Field>
     </ActionForm>
   );

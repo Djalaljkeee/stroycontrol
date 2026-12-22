@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { and, eq, isNull, max, notInArray } from 'drizzle-orm';
+import { and, eq, isNull, max, ne, notInArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db';
 import { auditLog, ks6aLines, materials, objects, structures } from '@/db/schema';
@@ -59,7 +59,7 @@ export async function addKs6aLine(_prev: ActionState, formData: FormData): Promi
     const [m] = await db
       .select({ id: materials.id })
       .from(materials)
-      .where(and(eq(materials.id, v.materialId!), isNull(materials.aggregateId)));
+      .where(and(eq(materials.id, v.materialId!), isNull(materials.aggregateId), ne(materials.kind, 'other')));
     if (!m) return { error: 'Выберите класс бетона или арматуру общей позицией' };
   }
 

@@ -5,6 +5,7 @@ import { baselines, closings, materials, structures } from '@/db/schema';
 import { date, n, num, signed } from '@/lib/format';
 import { canWrite, requirePage } from '@/lib/auth';
 import { loadTargetGroups } from '@/lib/targets';
+import { compareMaterials } from '@/lib/materials';
 import { currentObject } from '@/lib/objects';
 import { Card, Empty } from '@/components/ui';
 import { ClosingForm } from './form';
@@ -23,7 +24,7 @@ export default async function ClosingsPage() {
   const user = await requirePage('closings');
   const object = await currentObject();
   const [materialRows, structureRows, contractRows, closingRows, targetGroups] = await Promise.all([
-    db.select().from(materials).orderBy(materials.id),
+    db.select().from(materials),
     db.select().from(structures).where(eq(structures.objectId, object.id)).orderBy(structures.sortOrder),
     db.select().from(baselines).where(and(eq(baselines.objectId, object.id), eq(baselines.source, 'contract'))),
     db.select().from(closings).where(eq(closings.objectId, object.id)).orderBy(desc(closings.period), desc(closings.id)),
@@ -79,7 +80,7 @@ export default async function ClosingsPage() {
     })
     .sort((a, b) => sortOrder(a.structureId) - sortOrder(b.structureId) || a.materialId - b.materialId);
 
-  const selectable = materialRows.filter((m) => m.kind === 'concrete' || m.isAggregate);
+  const selectable = materialRows.filter((m) => m.isActive && (m.kind === 'concrete' || m.isAggregate)).sort(compareMaterials);
 
   return (
     <div className="space-y-5">

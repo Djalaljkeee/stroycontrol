@@ -1,10 +1,11 @@
 import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
-import { deliveries, issues, materials, pours, structures, tiers } from '@/db/schema';
+import { deliveries, issues, materials, organizations, pours, structures, tiers } from '@/db/schema';
 import { buildReport } from '@/lib/report';
 import { date, n, num } from '@/lib/format';
 import { canWrite, requirePage } from '@/lib/auth';
 import { loadTargetGroups } from '@/lib/targets';
+import { compareMaterials } from '@/lib/materials';
 import { currentObject } from '@/lib/objects';
 import { isImplausible } from '@/domain';
 import { Card, Empty } from '@/components/ui';
@@ -20,16 +21,18 @@ const PAGE_SIZE = 60;
 export default async function DeliveriesPage() {
   const user = await requirePage('deliveries');
   const object = await currentObject();
-  const [report, materialRows, pourRows, structureRows, tierRows, rows, issueRows, targetGroups] = await Promise.all([
+  const [report, materialRows, pourRows, structureRows, tierRows, rows, issueRows, targetGroups, suppliers] = await Promise.all([
     buildReport(object.id),
-    db.select().from(materials).orderBy(materials.id),
+    db.select().from(materials),
     db.select().from(pours).where(eq(pours.objectId, object.id)).orderBy(desc(pours.pouredAt)),
     db.select().from(structures).where(eq(structures.objectId, object.id)),
     db.select().from(tiers).where(eq(tiers.objectId, object.id)),
     db.select().from(deliveries).where(eq(deliveries.objectId, object.id)).orderBy(desc(deliveries.date), desc(deliveries.id)),
     db.select().from(issues).where(eq(issues.objectId, object.id)).orderBy(desc(issues.date), desc(issues.id)),
     loadTargetGroups(object.id, { includeTiers: true }),
+    db.select().from(organizations).orderBy(organizations.name),
   ]);
+  const supplierName = new Map(suppliers.map((o) => [o.id, o.name]));
 
   const materialById = new Map(materialRows.map((m) => [m.id, m]));
   const structureById = new Map(structureRows.map((s) => [s.id, s]));
@@ -81,7 +84,7 @@ export default async function DeliveriesPage() {
 
   // Приход арматуры вводится по диаметрам; агрегатная позиция служит только
   // для сравнения со сметой и в форме не предлагается.
-  const selectableMaterials = materialRows.filter((m) => !m.isAggregate);
+  const selectableMaterials = materialRows.filter((m) => !m.isAggregate && m.isActive).sort(compareMaterials);
   const writable = canWrite(user, 'deliveries');
   const canAllocate = canWrite(user, 'allocate');
 
@@ -141,7 +144,7 @@ export default async function DeliveriesPage() {
 
       {writable ? (
         <Card title="Новый приход">
-          <DeliveryForm materials={selectableMaterials} targets={targetGroups} />
+          <DeliveryForm materials={selectableMaterials} targets={targetGroups} suppliers={suppliers.filter((o) => o.isActive)} />
         </Card>
       ) : null}
 
@@ -192,7 +195,7 @@ export default async function DeliveriesPage() {
                       <td>{num(n(d.quantity))}</td>
                       <td>{material?.unit ?? '—'}</td>
                       <td>{d.ttnNumber ?? '—'}</td>
-                      <td>{d.supplier ?? '—'}</td>
+                      <td>{(d.supplierId != null && supplierName.get(d.supplierId)) || '—'}</td>
                       <td>{targetLabel(d)}</td>
                       <td>{noteOf(d) ?? '—'}</td>
                       <td>{d.source === 'prihody' ? 'импорт' : 'ручной ввод'}</td>

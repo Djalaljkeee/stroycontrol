@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import { asc, eq } from 'drizzle-orm';
 import { db } from '@/db';
-import { closings, deliveries, issues, materials, pours, structures, tiers } from '@/db/schema';
+import { closings, deliveries, issues, materials, organizations, pours, structures, tiers } from '@/db/schema';
 import { buildReport } from '@/lib/report';
 import { buildOverrun, overrunByMaterial } from '@/lib/overrun';
 import { n } from '@/lib/format';
@@ -35,7 +35,7 @@ function autoWidth(sheet: ExcelJS.Worksheet, widths: number[]) {
  * привычной таблицей строка в строку, пока пилот не заменил её окончательно.
  */
 export async function buildWorkbook(objectId: number): Promise<ExcelJS.Workbook> {
-  const [report, structureRows, materialRows, pourRows, deliveryRows, issueRows, tierRows, closingRows] =
+  const [report, structureRows, materialRows, pourRows, deliveryRows, issueRows, tierRows, closingRows, organizationRows] =
     await Promise.all([
       buildReport(objectId),
       db.select().from(structures).where(eq(structures.objectId, objectId)).orderBy(asc(structures.sortOrder)),
@@ -45,12 +45,14 @@ export async function buildWorkbook(objectId: number): Promise<ExcelJS.Workbook>
       db.select().from(issues).where(eq(issues.objectId, objectId)).orderBy(asc(issues.date)),
       db.select().from(tiers).where(eq(tiers.objectId, objectId)).orderBy(asc(tiers.sortOrder)),
       db.select().from(closings).where(eq(closings.objectId, objectId)).orderBy(asc(closings.period)),
+      db.select({ id: organizations.id, name: organizations.name }).from(organizations),
     ]);
 
   const overrunLines = buildOverrun(report);
   const overrunOf = overrunByMaterial(overrunLines);
   const structureById = new Map(structureRows.map((s) => [s.id, s]));
   const materialById = new Map(materialRows.map((m) => [m.id, m]));
+  const supplierName = new Map(organizationRows.map((o) => [o.id, o.name]));
 
   const wb = new ExcelJS.Workbook();
   wb.creator = 'СтройКонтроль';
@@ -260,7 +262,7 @@ export async function buildWorkbook(objectId: number): Promise<ExcelJS.Workbook>
       n(d.quantity),
       m?.unit ?? null,
       d.ttnNumber,
-      d.supplier,
+      d.supplierId != null ? (supplierName.get(d.supplierId) ?? null) : null,
       d.structureId != null
         ? (structureById.get(d.structureId)?.name ?? null)
         : d.pourId != null
