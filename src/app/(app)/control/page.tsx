@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { closings, materials, pours } from '@/db/schema';
 import { requirePage } from '@/lib/auth';
@@ -6,6 +7,7 @@ import { buildProtection, type ProtectionRow } from '@/lib/protection';
 import { buildReport } from '@/lib/report';
 import { buildOverrun, overrunByMaterial, overrunCost as sumOverrunCost } from '@/lib/overrun';
 import { moneyShort, n, num, percent, signed } from '@/lib/format';
+import { currentObject } from '@/lib/objects';
 import { Card, Empty, Stat, VerdictBadge } from '@/components/ui';
 import { ProtectionTable } from '@/components/protection';
 import { ControlTabs } from '@/components/control-tabs';
@@ -20,11 +22,12 @@ const monthLabel = (ym: string) =>
 
 export default async function ControlPage() {
   const user = await requirePage('control');
+  const object = await currentObject();
   const [{ rows, tiers }, report, pourRows, closingRows, materialRows] = await Promise.all([
-    buildProtection(),
-    buildReport(),
-    db.select().from(pours),
-    db.select().from(closings),
+    buildProtection(object.id),
+    buildReport(object.id),
+    db.select().from(pours).where(eq(pours.objectId, object.id)),
+    db.select().from(closings).where(eq(closings.objectId, object.id)),
     db.select().from(materials),
   ]);
 

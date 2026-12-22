@@ -1,10 +1,11 @@
-import { desc } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { deliveries, issues, materials, pours, structures, tiers } from '@/db/schema';
 import { buildReport } from '@/lib/report';
 import { date, n, num } from '@/lib/format';
 import { canWrite, requirePage } from '@/lib/auth';
 import { loadTargetGroups } from '@/lib/targets';
+import { currentObject } from '@/lib/objects';
 import { isImplausible } from '@/domain';
 import { Card, Empty } from '@/components/ui';
 import { DeliveryForm } from './form';
@@ -18,15 +19,16 @@ const PAGE_SIZE = 60;
 
 export default async function DeliveriesPage() {
   const user = await requirePage('deliveries');
+  const object = await currentObject();
   const [report, materialRows, pourRows, structureRows, tierRows, rows, issueRows, targetGroups] = await Promise.all([
-    buildReport(),
+    buildReport(object.id),
     db.select().from(materials).orderBy(materials.id),
-    db.select().from(pours).orderBy(desc(pours.pouredAt)),
-    db.select().from(structures),
-    db.select().from(tiers),
-    db.select().from(deliveries).orderBy(desc(deliveries.date), desc(deliveries.id)),
-    db.select().from(issues).orderBy(desc(issues.date), desc(issues.id)),
-    loadTargetGroups({ includeTiers: true }),
+    db.select().from(pours).where(eq(pours.objectId, object.id)).orderBy(desc(pours.pouredAt)),
+    db.select().from(structures).where(eq(structures.objectId, object.id)),
+    db.select().from(tiers).where(eq(tiers.objectId, object.id)),
+    db.select().from(deliveries).where(eq(deliveries.objectId, object.id)).orderBy(desc(deliveries.date), desc(deliveries.id)),
+    db.select().from(issues).where(eq(issues.objectId, object.id)).orderBy(desc(issues.date), desc(issues.id)),
+    loadTargetGroups(object.id, { includeTiers: true }),
   ]);
 
   const materialById = new Map(materialRows.map((m) => [m.id, m]));

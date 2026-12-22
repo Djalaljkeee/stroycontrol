@@ -1,5 +1,6 @@
 // Куда можно разнести приход, списание или процентовку: конструктивы, сгруппированные
 // по ярусам, и сами ярусы целиком. Общий справочник для форм всех разделов.
+import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { structures, tiers } from '@/db/schema';
 
@@ -20,10 +21,10 @@ export interface TargetGroup {
  * Конструктивы без яруса (строки КС-6а на несколько этажей) идут отдельной группой:
  * разносить на них можно, но точнее — на захватку яруса.
  */
-export async function loadTargetGroups(opts: { includeTiers: boolean }): Promise<TargetGroup[]> {
+export async function loadTargetGroups(objectId: number, opts: { includeTiers: boolean }): Promise<TargetGroup[]> {
   const [tierRows, structureRows] = await Promise.all([
-    db.select().from(tiers).orderBy(tiers.sortOrder),
-    db.select().from(structures).orderBy(structures.sortOrder),
+    db.select().from(tiers).where(eq(tiers.objectId, objectId)).orderBy(tiers.sortOrder),
+    db.select().from(structures).where(eq(structures.objectId, objectId)).orderBy(structures.sortOrder),
   ]);
   const byId = new Map(structureRows.map((s) => [s.id, s]));
   // У захватки имя короткое («Стены на отм. +5,920») — к нему добавляется строка КС-6а.

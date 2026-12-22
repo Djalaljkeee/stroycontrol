@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { asc } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { closings, deliveries, issues, materials, pours, structures, tiers } from '@/db/schema';
 import { buildReport } from '@/lib/report';
@@ -34,17 +34,17 @@ function autoWidth(sheet: ExcelJS.Worksheet, widths: number[]) {
  * что и в исходном файле. Он нужен, чтобы выгрузку можно было сверить с
  * привычной таблицей строка в строку, пока пилот не заменил её окончательно.
  */
-export async function buildWorkbook(): Promise<ExcelJS.Workbook> {
+export async function buildWorkbook(objectId: number): Promise<ExcelJS.Workbook> {
   const [report, structureRows, materialRows, pourRows, deliveryRows, issueRows, tierRows, closingRows] =
     await Promise.all([
-      buildReport(),
-      db.select().from(structures).orderBy(asc(structures.sortOrder)),
+      buildReport(objectId),
+      db.select().from(structures).where(eq(structures.objectId, objectId)).orderBy(asc(structures.sortOrder)),
       db.select().from(materials).orderBy(asc(materials.id)),
-      db.select().from(pours).orderBy(asc(pours.pouredAt)),
-      db.select().from(deliveries).orderBy(asc(deliveries.date)),
-      db.select().from(issues).orderBy(asc(issues.date)),
-      db.select().from(tiers).orderBy(asc(tiers.sortOrder)),
-      db.select().from(closings).orderBy(asc(closings.period)),
+      db.select().from(pours).where(eq(pours.objectId, objectId)).orderBy(asc(pours.pouredAt)),
+      db.select().from(deliveries).where(eq(deliveries.objectId, objectId)).orderBy(asc(deliveries.date)),
+      db.select().from(issues).where(eq(issues.objectId, objectId)).orderBy(asc(issues.date)),
+      db.select().from(tiers).where(eq(tiers.objectId, objectId)).orderBy(asc(tiers.sortOrder)),
+      db.select().from(closings).where(eq(closings.objectId, objectId)).orderBy(asc(closings.period)),
     ]);
 
   const overrunLines = buildOverrun(report);

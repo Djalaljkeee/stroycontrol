@@ -4,6 +4,7 @@ import { buildOverrun, costLines, overrunCost as sumOverrunCost } from '@/lib/ov
 import { coeff, money, moneyShort, num, percent, signed } from '@/lib/format';
 import { Card, Empty, Stat, VerdictBadge } from '@/components/ui';
 import { canView, requirePage } from '@/lib/auth';
+import { currentObject } from '@/lib/objects';
 import { ControlTabs } from '@/components/control-tabs';
 
 export const dynamic = 'force-dynamic';
@@ -12,7 +13,8 @@ export const metadata = { title: 'Прогноз — СтройКонтроль'
 
 export default async function DashboardPage() {
   const user = await requirePage('dashboard');
-  const report = await buildReport();
+  const object = await currentObject();
+  const report = await buildReport(object.id);
 
   const tracked = report.totals.filter(
     (c) => c.material.kind === 'concrete' || c.material.isAggregate,
@@ -37,8 +39,8 @@ export default async function DashboardPage() {
     .filter((l) => l.verdict === 'over' || l.verdict === 'warning')
     .sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0));
 
-  const object = report.structures.find((s) => s.parentId == null);
-  const objectReport = object ? report.byStructure.get(object.id) : undefined;
+  const root = report.structures.find((s) => s.parentId == null);
+  const objectReport = root ? report.byStructure.get(root.id) : undefined;
 
   return (
     <div className="space-y-5">

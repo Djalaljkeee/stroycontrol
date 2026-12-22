@@ -1,9 +1,10 @@
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { baselines, closings, materials, structures } from '@/db/schema';
 import { date, n, num, signed } from '@/lib/format';
 import { canWrite, requirePage } from '@/lib/auth';
 import { loadTargetGroups } from '@/lib/targets';
+import { currentObject } from '@/lib/objects';
 import { Card, Empty } from '@/components/ui';
 import { ClosingForm } from './form';
 import { Ks6aImport } from './import';
@@ -19,12 +20,13 @@ const monthLabel = (period: string) =>
 
 export default async function ClosingsPage() {
   const user = await requirePage('closings');
+  const object = await currentObject();
   const [materialRows, structureRows, contractRows, closingRows, targetGroups] = await Promise.all([
     db.select().from(materials).orderBy(materials.id),
-    db.select().from(structures).orderBy(structures.sortOrder),
-    db.select().from(baselines).where(eq(baselines.source, 'contract')),
-    db.select().from(closings).orderBy(desc(closings.period), desc(closings.id)),
-    loadTargetGroups({ includeTiers: false }),
+    db.select().from(structures).where(eq(structures.objectId, object.id)).orderBy(structures.sortOrder),
+    db.select().from(baselines).where(and(eq(baselines.objectId, object.id), eq(baselines.source, 'contract'))),
+    db.select().from(closings).where(eq(closings.objectId, object.id)).orderBy(desc(closings.period), desc(closings.id)),
+    loadTargetGroups(object.id, { includeTiers: false }),
   ]);
 
   const materialById = new Map(materialRows.map((m) => [m.id, m]));

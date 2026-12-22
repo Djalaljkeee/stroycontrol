@@ -9,6 +9,7 @@ import { Card, Empty, VerdictBadge } from '@/components/ui';
 import { CompleteForm } from './complete';
 import { loadTargetGroups } from '@/lib/targets';
 import { buildProtection } from '@/lib/protection';
+import { currentObject } from '@/lib/objects';
 import { ProtectionTable } from '@/components/protection';
 import { StatusControl } from './status';
 
@@ -18,16 +19,17 @@ export const metadata = { title: 'Журнал бетонных работ — �
 
 export default async function PoursPage() {
   const user = await requirePage('pours');
+  const object = await currentObject();
   const [report, structureRows, concreteMaterials, pourRows, deliveryRows, issueRows, targetGroups, protection] =
     await Promise.all([
-      buildReport(),
-      db.select().from(structures).orderBy(structures.sortOrder),
+      buildReport(object.id),
+      db.select().from(structures).where(eq(structures.objectId, object.id)).orderBy(structures.sortOrder),
       db.select().from(materials).where(eq(materials.kind, 'concrete')).orderBy(materials.id),
-      db.select().from(pours).orderBy(desc(pours.pouredAt), desc(pours.id)),
-      db.select().from(deliveries),
-      db.select().from(issues),
-      loadTargetGroups({ includeTiers: false }),
-      buildProtection(),
+      db.select().from(pours).where(eq(pours.objectId, object.id)).orderBy(desc(pours.pouredAt), desc(pours.id)),
+      db.select().from(deliveries).where(eq(deliveries.objectId, object.id)),
+      db.select().from(issues).where(eq(issues.objectId, object.id)),
+      loadTargetGroups(object.id, { includeTiers: false }),
+      buildProtection(object.id),
     ]);
   // Прорабу — то, что сейчас в работе или ждёт закрытия: под это готовится исполнительная.
   const active = protection.rows.filter((r) => r.status !== 'closed' && r.status !== 'not_started');

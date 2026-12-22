@@ -4,6 +4,7 @@
 // (процентовка по КС-6а). Объём, залитый в месяце, должен попасть в процентовку
 // этого же месяца; всё, что висит дольше, — задержка с защитой: работа сделана,
 // а деньги за неё не предъявлены.
+import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { baselines, closings, materials, pours, prices, structures, tiers } from '@/db/schema';
 import { K_CONCRETE } from '@/domain';
@@ -70,18 +71,21 @@ const lastDayOfMonth = (iso: string) => {
 const daysBetween = (from: string, to: string) =>
   Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 
-export async function buildProtection(today: string = new Date().toISOString().slice(0, 10)): Promise<{
+export async function buildProtection(
+  objectId: number,
+  today: string = new Date().toISOString().slice(0, 10),
+): Promise<{
   rows: ProtectionRow[];
   tiers: ProtectionTier[];
 }> {
   const [structureRows, tierRows, materialRows, baselineRows, pourRows, closingRows, priceRows] = await Promise.all([
-    db.select().from(structures),
-    db.select().from(tiers).orderBy(tiers.sortOrder),
+    db.select().from(structures).where(eq(structures.objectId, objectId)),
+    db.select().from(tiers).where(eq(tiers.objectId, objectId)).orderBy(tiers.sortOrder),
     db.select().from(materials),
-    db.select().from(baselines),
-    db.select().from(pours),
-    db.select().from(closings),
-    db.select().from(prices),
+    db.select().from(baselines).where(eq(baselines.objectId, objectId)),
+    db.select().from(pours).where(eq(pours.objectId, objectId)),
+    db.select().from(closings).where(eq(closings.objectId, objectId)),
+    db.select().from(prices).where(eq(prices.objectId, objectId)),
   ]);
 
   const concrete = new Map(materialRows.filter((m) => m.kind === 'concrete').map((m) => [m.id, m]));

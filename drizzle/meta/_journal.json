@@ -36,6 +36,13 @@
       "when": 1793194431721,
       "tag": "0004_merge_issues_into_deliveries",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797939491950,
+      "tag": "0005_object_core",
+      "breakpoints": true
     }
   ]
 }

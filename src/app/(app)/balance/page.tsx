@@ -4,6 +4,7 @@ import { coeff, money, num, signed } from '@/lib/format';
 import { BasisBadge, Card, Empty, VerdictBadge } from '@/components/ui';
 import Link from 'next/link';
 import { canView, requirePage } from '@/lib/auth';
+import { currentObject } from '@/lib/objects';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,7 +12,8 @@ export const metadata = { title: 'Остаточная таблица — Стр
 
 export default async function BalancePage() {
   const user = await requirePage('balance');
-  const report = await buildReport();
+  const object = await currentObject();
+  const report = await buildReport(object.id);
   const overrunOf = overrunByMaterial(buildOverrun(report));
 
   const concrete = report.totals.filter((c) => c.material.kind === 'concrete');

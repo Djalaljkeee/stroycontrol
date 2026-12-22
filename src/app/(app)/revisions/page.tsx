@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { baselines, materials, structures } from '@/db/schema';
 import { diffRevisions, SOURCE_LABELS, type RevisionEntry } from '@/domain';
@@ -5,6 +6,7 @@ import { nOrNull, num, signed } from '@/lib/format';
 import { buildReport } from '@/lib/report';
 import { Card, Empty } from '@/components/ui';
 import { requirePage } from '@/lib/auth';
+import { currentObject } from '@/lib/objects';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,10 +22,11 @@ const KIND_LABEL: Record<string, string> = {
 
 export default async function RevisionsPage() {
   await requirePage('revisions');
+  const object = await currentObject();
   const [report, baselineRows, structureRows, materialRows] = await Promise.all([
-    buildReport(),
-    db.select().from(baselines),
-    db.select().from(structures),
+    buildReport(object.id),
+    db.select().from(baselines).where(eq(baselines.objectId, object.id)),
+    db.select().from(structures).where(eq(structures.objectId, object.id)),
     db.select().from(materials),
   ]);
 

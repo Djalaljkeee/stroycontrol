@@ -5,6 +5,7 @@ import { num, percent, signed } from '@/lib/format';
 import { BasisBadge, Card } from '@/components/ui';
 import Link from 'next/link';
 import { canView, requirePage } from '@/lib/auth';
+import { currentObject } from '@/lib/objects';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,7 +13,8 @@ export const metadata = { title: 'Конструктивы — СтройКон�
 
 export default async function StructuresPage() {
   const user = await requirePage('structures');
-  const report = await buildReport();
+  const object = await currentObject();
+  const report = await buildReport(object.id);
   const rebarOrder = buildRebarOrder(report);
   const objectOrder = report.structures.find((s) => s.parentId == null);
   const summary = objectOrder ? rebarOrder.get(objectOrder.id) : undefined;

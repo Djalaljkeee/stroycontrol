@@ -30,7 +30,8 @@ describe.skipIf(!hasDb)('отчёт на данных объекта', () => {
     const dbModule = await import('@/db');
     sql = dbModule.sql;
     const { buildReport } = await import('@/lib/report');
-    report = await buildReport();
+    const { currentObject } = await import('@/lib/objects');
+    report = await buildReport((await currentObject()).id);
   }, 120_000);
 
   afterAll(async () => {
@@ -160,5 +161,15 @@ describe.skipIf(!hasDb)('отчёт на данных объекта', () => {
     // 148 т на 1065 м³ залитой плиты — около 139 кг/м³.
     expect(rebar.specificKgPerM3!).toBeGreaterThan(100);
     expect(rebar.specificKgPerM3!).toBeLessThan(200);
+  });
+
+  it('импорт заводит объект, договор с соглашениями и узлы всех этажей', async () => {
+    const [row] = await sql`
+      select (select count(*)::int from objects) as objects,
+             (select count(*)::int from contracts) as contracts,
+             (select count(*)::int from structure_nodes where type = 'floor') as floors,
+             (select count(*)::int from tiers) as tiers,
+             (select count(*)::int from structures where tier_id is not null and node_id is null) as lost`;
+    expect(row).toEqual({ objects: 1, contracts: 4, floors: row.tiers, tiers: row.tiers, lost: 0 });
   });
 });

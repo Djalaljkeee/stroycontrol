@@ -1,6 +1,7 @@
 // Без 'server-only': модуль используется и серверными компонентами, и скриптами
 // проверки/экспорта, запускаемыми через tsx. От попадания в клиентский бандл
 // защищает импорт '@/db', который требует DATABASE_URL.
+import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import {
   baselines,
@@ -180,8 +181,8 @@ export interface Report {
   generatedAt: Date;
 }
 
-/** Загружает всё и считает отчёт целиком: объём данных пилота это позволяет. */
-export async function buildReport(): Promise<Report> {
+/** Загружает данные объекта и считает отчёт целиком: их объём это позволяет. */
+export async function buildReport(objectId: number): Promise<Report> {
   const [
     structureRows,
     tierRows,
@@ -194,16 +195,16 @@ export async function buildReport(): Promise<Report> {
     issueRows,
     closingRows,
   ] = await Promise.all([
-    db.select().from(structures).orderBy(structures.sortOrder),
-    db.select().from(tiers).orderBy(tiers.sortOrder),
+    db.select().from(structures).where(eq(structures.objectId, objectId)).orderBy(structures.sortOrder),
+    db.select().from(tiers).where(eq(tiers.objectId, objectId)).orderBy(tiers.sortOrder),
     db.select().from(materials).orderBy(materials.id),
-    db.select().from(baselines),
-    db.select().from(norms),
-    db.select().from(prices),
-    db.select().from(pours),
-    db.select().from(deliveries),
-    db.select().from(issues),
-    db.select().from(closings),
+    db.select().from(baselines).where(eq(baselines.objectId, objectId)),
+    db.select().from(norms).where(eq(norms.objectId, objectId)),
+    db.select().from(prices).where(eq(prices.objectId, objectId)),
+    db.select().from(pours).where(eq(pours.objectId, objectId)),
+    db.select().from(deliveries).where(eq(deliveries.objectId, objectId)),
+    db.select().from(issues).where(eq(issues.objectId, objectId)),
+    db.select().from(closings).where(eq(closings.objectId, objectId)),
   ]);
 
   const materialList: MaterialInfo[] = materialRows.map((m) => ({

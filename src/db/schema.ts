@@ -10,6 +10,8 @@ import {
   index,
   serial,
   check,
+  unique,
+  foreignKey,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -74,6 +76,137 @@ export const sessions = pgTable('sessions', {
 ]);
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Ядро: объекты, договоры, участники, дерево узлов
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Объект строительства — граница всех данных учёта.
+ *
+ * `object_id` стоит в каждой таблице объекта, а ссылки между ними составные —
+ * `(object_id, structure_id)` → `structures(object_id, id)`: приход одного объекта
+ * на конструктив другого база не примет, даже если приложение ошибётся.
+ *
+ * У составных ссылок с `set null` в миграции стоит `SET NULL (<колонка>)`: обычный
+ * вариант обнулил бы и `object_id`. drizzle-kit список колонок не умеет — в новой
+ * миграции с такой ссылкой его надо дописать руками.
+ */
+export const objects = pgTable('objects', {
+  id: serial('id').primaryKey(),
+  /** Часть адреса страницы: латиница, цифры, дефис. */
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  shortName: text('short_name').notNull(),
+  address: text('address'),
+  /** 'planned' | 'active' | 'suspended' | 'done' */
+  status: text('status').notNull().default('active'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('objects_code_key').on(t.code),
+  check('objects_code_check', sql`${t.code} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'`),
+  check('objects_status_check', sql`${t.status} in ('planned','active','suspended','done')`),
+]);
+
+const objectRef = () => integer('object_id').notNull().references(() => objects.id, { onDelete: 'restrict' });
+
+/** Организации — общие на все объекты: один субподрядчик работает на нескольких. */
+export const organizations = pgTable('organizations', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  inn: text('inn'),
+  note: text('note'),
+}, (t) => [
+  uniqueIndex('organizations_inn_key').on(t.inn),
+  check('organizations_inn_check', sql`${t.inn} ~ '^([0-9]{10}|[0-9]{12})$'`),
+]);
+
+/** Кем организация приходится объекту. Ролей может быть несколько. */
+export const objectParticipants = pgTable('object_participants', {
+  id: serial('id').primaryKey(),
+  objectId: objectRef(),
+  organizationId: integer('organization_id').notNull().references(() => organizations.id, { onDelete: 'restrict' }),
+  /** 'customer' | 'general_contractor' | 'subcontractor' | 'designer' | 'supervision' */
+  role: text('role').notNull(),
+}, (t) => [
+  uniqueIndex('object_participants_key').on(t.objectId, t.organizationId, t.role),
+  check(
+    'object_participants_role_check',
+    sql`${t.role} in ('customer','general_contractor','subcontractor','designer','supervision')`,
+  ),
+]);
+
+/**
+ * Договоры объекта: основной с заказчиком, субподрядные и дополнительные
+ * соглашения к ним (`kind = 'amendment'`, `parentId` — исходный договор).
+ *
+ * `revision` — обозначение редакции в `baselines.revision` и `closings.revision`
+ * ('ДС5'), по нему соглашение находит свои объёмы.
+ */
+export const contracts = pgTable('contracts', {
+  id: serial('id').primaryKey(),
+  objectId: objectRef(),
+  parentId: integer('parent_id'),
+  /** 'main' | 'subcontract' | 'amendment' */
+  kind: text('kind').notNull(),
+  number: text('number').notNull(),
+  /** Вторая сторона: у основного — заказчик, у субподрядного — субподрядчик. */
+  counterpartyId: integer('counterparty_id').references(() => organizations.id, { onDelete: 'restrict' }),
+  revision: text('revision'),
+  signedAt: date('signed_at'),
+  /** С какой даты действуют объёмы редакции. */
+  effectiveFrom: date('effective_from'),
+  amount: money('amount'),
+  note: text('note'),
+}, (t) => [
+  unique('contracts_object_id_key').on(t.objectId, t.id),
+  unique('contracts_number_key').on(t.objectId, t.parentId, t.number).nullsNotDistinct(),
+  foreignKey({ name: 'contracts_parent_fk', columns: [t.objectId, t.parentId], foreignColumns: [t.objectId, t.id] })
+    .onDelete('restrict'),
+  check('contracts_kind_check', sql`${t.kind} in ('main','subcontract','amendment')`),
+  check('contracts_parent_check', sql`(${t.kind} = 'amendment') = (${t.parentId} is not null)`),
+]);
+
+/**
+ * Дерево узлов — физическое место: корпус → секция → этаж → захватка → конструктив.
+ * Уровни можно пропускать: у одноэтажного склада узел «конструктив» лежит сразу в корпусе.
+ *
+ * Не путать со `structures`: там дерево строк договора, где «Колонны ЛПК» — одна
+ * позиция КС-6а на все этажи. Здесь те же колонны +5,920 лежат внутри своего этажа.
+ * `tiers.nodeId` и `structures.nodeId` связывают прежний учёт с узлами; переход
+ * расчётов на узлы — следующий шаг.
+ *
+ * `path` — цепочка id от корня, '/1/4/17/': поддерево выбирается одним
+ * `path like '/1/4/%'`. Поле ведёт триггер structure_nodes_path (миграция 0005),
+ * он же не даёт замкнуть дерево в кольцо; из приложения `path` не пишется.
+ */
+export const structureNodes = pgTable('structure_nodes', {
+  id: serial('id').primaryKey(),
+  objectId: objectRef(),
+  parentId: integer('parent_id'),
+  /** 'building' | 'section' | 'floor' | 'zone' | 'element' */
+  type: text('type').notNull(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  /** Вид конструктива, как `structures.kind`; только у type = 'element'. */
+  kind: text('kind'),
+  levelFrom: text('level_from'),
+  levelTo: text('level_to'),
+  path: text('path').notNull().default(''),
+  sortOrder: integer('sort_order').notNull().default(0),
+}, (t) => [
+  unique('structure_nodes_object_id_key').on(t.objectId, t.id),
+  uniqueIndex('structure_nodes_code_key').on(t.objectId, t.code),
+  index('structure_nodes_parent_idx').on(t.parentId),
+  index('structure_nodes_path_idx').on(t.path.op('text_pattern_ops')),
+  foreignKey({
+    name: 'structure_nodes_parent_fk',
+    columns: [t.objectId, t.parentId],
+    foreignColumns: [t.objectId, t.id],
+  }).onDelete('restrict'),
+  check('structure_nodes_type_check', sql`${t.type} in ('building','section','floor','zone','element')`),
+]);
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Справочники
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -124,6 +257,7 @@ export const materials = pgTable('materials', {
  */
 export const tiers = pgTable('tiers', {
   id: serial('id').primaryKey(),
+  objectId: objectRef(),
   code: text('code').notNull(),
   name: text('name').notNull(),
   /** 'КЖ0' | 'КЖ1' — комплект рабочей документации. */
@@ -132,7 +266,17 @@ export const tiers = pgTable('tiers', {
   levelTo: text('level_to'),
   consumptionFromClosings: boolean('consumption_from_closings').notNull().default(false),
   sortOrder: integer('sort_order').notNull().default(0),
-}, (t) => [uniqueIndex('tiers_code_key').on(t.code)]);
+  /** Узел-этаж в `structureNodes`. */
+  nodeId: integer('node_id'),
+}, (t) => [
+  unique('tiers_object_id_key').on(t.objectId, t.id),
+  uniqueIndex('tiers_code_key').on(t.objectId, t.code),
+  foreignKey({
+    name: 'tiers_node_fk',
+    columns: [t.objectId, t.nodeId],
+    foreignColumns: [structureNodes.objectId, structureNodes.id],
+  }).onDelete('set null'),
+]);
 
 /**
  * Конструктив. Самоссылочное дерево:
@@ -145,7 +289,8 @@ export const tiers = pgTable('tiers', {
  */
 export const structures = pgTable('structures', {
   id: serial('id').primaryKey(),
-  parentId: integer('parent_id').references((): AnyPgColumn => structures.id, { onDelete: 'cascade' }),
+  objectId: objectRef(),
+  parentId: integer('parent_id'),
   code: text('code').notNull(),
   name: text('name').notNull(),
   /** 'object' | 'section' | 'slab' | 'columns' | 'floor' | 'wall' | 'stairs' | 'prep' | 'pit' | 'other' */
@@ -155,12 +300,27 @@ export const structures = pgTable('structures', {
   estimateShare: ratio('estimate_share'),
   /** Ярус, к которому относится конструктив целиком. У строк КС-6а на все этажи
    *  (колонны, перекрытия) пусто — ярус есть у их дочерних захваток. */
-  tierId: integer('tier_id').references(() => tiers.id, { onDelete: 'set null' }),
+  tierId: integer('tier_id'),
   sortOrder: integer('sort_order').notNull().default(0),
+  /** Узел-конструктив в `structureNodes`; пусто у строк договора на несколько этажей. */
+  nodeId: integer('node_id'),
 }, (t) => [
-  uniqueIndex('structures_code_key').on(t.code),
+  unique('structures_object_id_key').on(t.objectId, t.id),
+  uniqueIndex('structures_code_key').on(t.objectId, t.code),
   index('structures_parent_idx').on(t.parentId),
   index('structures_tier_idx').on(t.tierId),
+  foreignKey({ name: 'structures_parent_fk', columns: [t.objectId, t.parentId], foreignColumns: [t.objectId, t.id] })
+    .onDelete('cascade'),
+  foreignKey({
+    name: 'structures_tier_fk',
+    columns: [t.objectId, t.tierId],
+    foreignColumns: [tiers.objectId, tiers.id],
+  }).onDelete('set null'),
+  foreignKey({
+    name: 'structures_node_fk',
+    columns: [t.objectId, t.nodeId],
+    foreignColumns: [structureNodes.objectId, structureNodes.id],
+  }).onDelete('set null'),
 ]);
 
 /**
@@ -175,13 +335,21 @@ export const structures = pgTable('structures', {
  */
 export const norms = pgTable('norms', {
   id: serial('id').primaryKey(),
+  objectId: objectRef(),
   materialKind: text('material_kind').notNull(),
   structureKind: text('structure_kind'),
-  structureId: integer('structure_id').references(() => structures.id, { onDelete: 'cascade' }),
+  structureId: integer('structure_id'),
   kLoss: ratio('k_loss').notNull(),
   source: text('source').notNull(),
   note: text('note'),
-});
+}, (t) => [
+  index('norms_object_idx').on(t.objectId),
+  foreignKey({
+    name: 'norms_structure_fk',
+    columns: [t.objectId, t.structureId],
+    foreignColumns: [structures.objectId, structures.id],
+  }).onDelete('cascade'),
+]);
 
 /**
  * Цена. Два слоя:
@@ -191,13 +359,14 @@ export const norms = pgTable('norms', {
  */
 export const prices = pgTable('prices', {
   id: serial('id').primaryKey(),
+  objectId: objectRef(),
   materialId: integer('material_id').notNull().references(() => materials.id, { onDelete: 'cascade' }),
   /** 'cost' | 'contract' */
   layer: text('layer').notNull(),
   value: money('value').notNull(),
   revision: text('revision').notNull(),
 }, (t) => [
-  uniqueIndex('prices_material_layer_revision_key').on(t.materialId, t.layer, t.revision),
+  uniqueIndex('prices_material_layer_revision_key').on(t.objectId, t.materialId, t.layer, t.revision),
   check('prices_layer_check', sql`${t.layer} in ('cost','contract')`),
 ]);
 
@@ -222,10 +391,11 @@ export const prices = pgTable('prices', {
  */
 export const baselines = pgTable('baselines', {
   id: serial('id').primaryKey(),
+  objectId: objectRef(),
   /** Пусто у базы на ярус целиком: проект КЖ0 на листе «приходы» не разложен
    *  по конструктивам. Такие строки видны только в разрезе ярусов. */
-  structureId: integer('structure_id').references(() => structures.id, { onDelete: 'cascade' }),
-  tierId: integer('tier_id').references(() => tiers.id, { onDelete: 'cascade' }),
+  structureId: integer('structure_id'),
+  tierId: integer('tier_id'),
   materialId: integer('material_id').notNull().references(() => materials.id, { onDelete: 'cascade' }),
   source: text('source').notNull(),
   revision: text('revision').notNull(),
@@ -240,6 +410,17 @@ export const baselines = pgTable('baselines', {
     .where(sql`${t.structureId} is null`),
   check('baselines_source_check', sql`${t.source} in ('estimate','contract','project')`),
   check('baselines_target_check', sql`${t.structureId} is not null or ${t.tierId} is not null`),
+  index('baselines_object_idx').on(t.objectId),
+  foreignKey({
+    name: 'baselines_structure_fk',
+    columns: [t.objectId, t.structureId],
+    foreignColumns: [structures.objectId, structures.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'baselines_tier_fk',
+    columns: [t.objectId, t.tierId],
+    foreignColumns: [tiers.objectId, tiers.id],
+  }).onDelete('cascade'),
 ]);
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -255,7 +436,8 @@ export const baselines = pgTable('baselines', {
  */
 export const pours = pgTable('pours', {
   id: serial('id').primaryKey(),
-  structureId: integer('structure_id').notNull().references(() => structures.id, { onDelete: 'restrict' }),
+  objectId: objectRef(),
+  structureId: integer('structure_id').notNull(),
   label: text('label').notNull(),
   pouredAt: date('poured_at').notNull(),
   designVolumeM3: qty('design_volume_m3').notNull(),
@@ -269,6 +451,12 @@ export const pours = pgTable('pours', {
   index('pours_structure_idx').on(t.structureId),
   index('pours_date_idx').on(t.pouredAt),
   check('pours_status_check', sql`${t.status} in ('planned','in_progress','done')`),
+  unique('pours_object_id_key').on(t.objectId, t.id),
+  foreignKey({
+    name: 'pours_structure_fk',
+    columns: [t.objectId, t.structureId],
+    foreignColumns: [structures.objectId, structures.id],
+  }).onDelete('restrict'),
 ]);
 
 /**
@@ -288,12 +476,13 @@ export const pours = pgTable('pours', {
  */
 export const deliveries = pgTable('deliveries', {
   id: serial('id').primaryKey(),
+  objectId: objectRef(),
   date: date('date').notNull(),
   materialId: integer('material_id').notNull().references(() => materials.id, { onDelete: 'restrict' }),
   quantity: qty('quantity').notNull(),
-  structureId: integer('structure_id').references(() => structures.id, { onDelete: 'restrict' }),
-  tierId: integer('tier_id').references(() => tiers.id, { onDelete: 'restrict' }),
-  pourId: integer('pour_id').references(() => pours.id, { onDelete: 'set null' }),
+  structureId: integer('structure_id'),
+  tierId: integer('tier_id'),
+  pourId: integer('pour_id'),
   ttnNumber: text('ttn_number'),
   supplier: text('supplier'),
   unitPrice: money('unit_price'),
@@ -308,6 +497,22 @@ export const deliveries = pgTable('deliveries', {
   index('deliveries_pour_idx').on(t.pourId),
   index('deliveries_structure_idx').on(t.structureId),
   index('deliveries_tier_idx').on(t.tierId),
+  index('deliveries_object_idx').on(t.objectId),
+  foreignKey({
+    name: 'deliveries_structure_fk',
+    columns: [t.objectId, t.structureId],
+    foreignColumns: [structures.objectId, structures.id],
+  }).onDelete('restrict'),
+  foreignKey({
+    name: 'deliveries_tier_fk',
+    columns: [t.objectId, t.tierId],
+    foreignColumns: [tiers.objectId, tiers.id],
+  }).onDelete('restrict'),
+  foreignKey({
+    name: 'deliveries_pour_fk',
+    columns: [t.objectId, t.pourId],
+    foreignColumns: [pours.objectId, pours.id],
+  }).onDelete('set null'),
 ]);
 
 /**
@@ -324,11 +529,12 @@ export const deliveries = pgTable('deliveries', {
  */
 export const issues = pgTable('issues', {
   id: serial('id').primaryKey(),
+  objectId: objectRef(),
   date: date('date').notNull(),
   materialId: integer('material_id').notNull().references(() => materials.id, { onDelete: 'restrict' }),
   quantity: qty('quantity').notNull(),
-  structureId: integer('structure_id').notNull().references(() => structures.id, { onDelete: 'restrict' }),
-  pourId: integer('pour_id').references(() => pours.id, { onDelete: 'set null' }),
+  structureId: integer('structure_id').notNull(),
+  pourId: integer('pour_id'),
   document: text('document'),
   source: text('source').notNull().default('manual'),
   note: text('note'),
@@ -337,6 +543,17 @@ export const issues = pgTable('issues', {
 }, (t) => [
   index('issues_material_date_idx').on(t.materialId, t.date),
   index('issues_structure_idx').on(t.structureId),
+  index('issues_object_idx').on(t.objectId),
+  foreignKey({
+    name: 'issues_structure_fk',
+    columns: [t.objectId, t.structureId],
+    foreignColumns: [structures.objectId, structures.id],
+  }).onDelete('restrict'),
+  foreignKey({
+    name: 'issues_pour_fk',
+    columns: [t.objectId, t.pourId],
+    foreignColumns: [pours.objectId, pours.id],
+  }).onDelete('set null'),
 ]);
 
 /**
@@ -354,9 +571,10 @@ export const issues = pgTable('issues', {
  */
 export const closings = pgTable('closings', {
   id: serial('id').primaryKey(),
+  objectId: objectRef(),
   /** Последний день закрываемого месяца. */
   period: date('period').notNull(),
-  structureId: integer('structure_id').notNull().references(() => structures.id, { onDelete: 'restrict' }),
+  structureId: integer('structure_id').notNull(),
   materialId: integer('material_id').notNull().references(() => materials.id, { onDelete: 'restrict' }),
   quantity: qty('quantity').notNull(),
   designQuantity: qty('design_quantity'),
@@ -369,12 +587,20 @@ export const closings = pgTable('closings', {
 }, (t) => [
   index('closings_structure_idx').on(t.structureId),
   index('closings_period_idx').on(t.period),
+  index('closings_object_idx').on(t.objectId),
+  foreignKey({
+    name: 'closings_structure_fk',
+    columns: [t.objectId, t.structureId],
+    foreignColumns: [structures.objectId, structures.id],
+  }).onDelete('restrict'),
 ]);
 
 /** Кто и что менял — на пилоте данные вводят несколько человек. */
 export const auditLog = pgTable('audit_log', {
   id: serial('id').primaryKey(),
   userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  /** Пусто у действий вне объекта: пользователи, роли. */
+  objectId: integer('object_id').references(() => objects.id, { onDelete: 'set null' }),
   action: text('action').notNull(),
   entity: text('entity').notNull(),
   entityId: integer('entity_id'),

@@ -4,8 +4,9 @@ import { revalidatePath } from 'next/cache';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/db';
-import { auditLog, closings, deliveries, materials, pours, structures } from '@/db/schema';
+import { auditLog, closings, deliveries, materials, pours, structures, tiers } from '@/db/schema';
 import { requireWrite } from '@/lib/auth';
+import { currentObject } from '@/lib/objects';
 import { parseTarget } from '@/lib/targets';
 import { buildProtection } from '@/lib/protection';
 
@@ -23,10 +24,29 @@ const decimal = z
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Укажите дату');
 
-/** Ярус конструктива — чтобы приход, разнесённый на захватку, был виден и в разрезе ярусов. */
-async function tierOfStructure(structureId: number): Promise<number | null> {
-  const [row] = await db.select({ tierId: structures.tierId }).from(structures).where(eq(structures.id, structureId));
-  return row?.tierId ?? null;
+type Target = ReturnType<typeof parseTarget>;
+
+/**
+ * Цель из формы, проверенная на принадлежность объекту: чужой или удалённый id даёт
+ * null. У конструктива заодно берётся его ярус — чтобы приход, разнесённый на
+ * захватку, был виден и в разрезе ярусов.
+ */
+async function resolveTarget(objectId: number, target: Target): Promise<Target | null> {
+  if (target.structureId != null) {
+    const [row] = await db
+      .select({ tierId: structures.tierId })
+      .from(structures)
+      .where(and(eq(structures.objectId, objectId), eq(structures.id, target.structureId)));
+    return row ? { structureId: target.structureId, tierId: row.tierId } : null;
+  }
+  if (target.tierId != null) {
+    const [row] = await db
+      .select({ id: tiers.id })
+      .from(tiers)
+      .where(and(eq(tiers.objectId, objectId), eq(tiers.id, target.tierId)));
+    return row ? target : null;
+  }
+  return null;
 }
 
 function revalidateAll() {
@@ -35,8 +55,9 @@ function revalidateAll() {
   }
 }
 
-async function audit(userId: number, action: string, entity: string, entityId: number, payload: unknown) {
+async function audit(objectId: number, userId: number, action: string, entity: string, entityId: number, payload: unknown) {
   await db.insert(auditLog).values({
+    objectId,
     userId,
     action,
     entity,
@@ -55,8 +76,14 @@ const statusSchema = z.object({
 export async function setPourStatus(formData: FormData): Promise<void> {
   const user = await requireWrite('pours');
   const v = statusSchema.parse(Object.fromEntries(formData));
-  await db.update(pours).set({ status: v.status }).where(eq(pours.id, v.pourId));
-  await audit(user.id, 'status', 'pour', v.pourId, v);
+  const object = await currentObject();
+  const updated = await db
+    .update(pours)
+    .set({ status: v.status })
+    .where(and(eq(pours.objectId, object.id), eq(pours.id, v.pourId)))
+    .returning({ id: pours.id });
+  if (updated.length === 0) throw new Error('Запись журнала не найдена');
+  await audit(object.id, user.id, 'status', 'pour', v.pourId, v);
   revalidatePath('/pours');
   revalidatePath('/balance');
   revalidatePath('/dashboard');
@@ -99,7 +126,9 @@ export async function completeStructure(_prev: ActionState, formData: FormData):
   const { structureId } = parseTarget(v.target);
   if (structureId == null) return fail('Выполнение отмечается на конструктив этажа, а не на этаж целиком');
 
-  const { rows } = await buildProtection();
+  const object = await currentObject();
+  if (!(await resolveTarget(object.id, { structureId, tierId: null }))) return fail('Конструктив не найден');
+  const { rows } = await buildProtection(object.id);
   const candidates = rows.filter(
     (r) => r.structureId === structureId && (v.concreteMaterialId == null || r.materialId === v.concreteMaterialId),
   );
@@ -123,6 +152,7 @@ export async function completeStructure(_prev: ActionState, formData: FormData):
   const [created] = await db
     .insert(pours)
     .values({
+      objectId: object.id,
       structureId,
       label,
       pouredAt: v.date,
@@ -133,7 +163,7 @@ export async function completeStructure(_prev: ActionState, formData: FormData):
     })
     .returning({ id: pours.id });
 
-  await audit(user.id, 'complete', 'pour', created.id, { ...v, structureId, materialId, volume });
+  await audit(object.id, user.id, 'complete', 'pour', created.id, { ...v, structureId, materialId, volume });
   revalidateAll();
   revalidatePath('/pours');
   revalidatePath('/control');
@@ -165,29 +195,32 @@ export async function createDelivery(_prev: ActionState, formData: FormData): Pr
   const parsed = deliverySchema.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return fail(parsed.error.issues[0]!.message);
   const v = parsed.data;
-  const target = parseTarget(v.target);
+  const object = await currentObject();
+  const parsedTarget = parseTarget(v.target);
 
   const [material] = await db.select().from(materials).where(eq(materials.id, v.materialId));
   if (!material) return fail('Материал не найден');
 
   // Приход вводится сразу на конструктив — это и есть списание, отдельного акта
   // нет. Этаж целиком допустим, когда на площадке не разделили по конструктивам.
-  if (target.structureId == null && target.tierId == null) {
+  if (parsedTarget.structureId == null && parsedTarget.tierId == null) {
     return fail('Укажите конструктив или этаж: приход сразу списывается на него');
   }
+  const target = await resolveTarget(object.id, parsedTarget);
+  if (!target) return fail('Конструктив или этаж не найден');
   if (material.kind === 'rebar' && material.isAggregate) {
     return fail('Приход арматуры вводится по конкретному диаметру, а не общей позицией');
   }
 
-  const tierId = target.structureId != null ? await tierOfStructure(target.structureId) : target.tierId;
   const [row] = await db
     .insert(deliveries)
     .values({
+      objectId: object.id,
       date: v.date,
       materialId: v.materialId,
       quantity: String(v.quantity),
       structureId: target.structureId,
-      tierId,
+      tierId: target.tierId,
       ttnNumber: v.ttnNumber || null,
       supplier: v.supplier || null,
       note: v.note || null,
@@ -195,7 +228,7 @@ export async function createDelivery(_prev: ActionState, formData: FormData): Pr
     })
     .returning({ id: deliveries.id });
 
-  await audit(user.id, 'create', 'delivery', row.id, v);
+  await audit(object.id, user.id, 'create', 'delivery', row.id, v);
   revalidateAll();
   const where = target.structureId != null ? 'на конструктив' : 'на этаж';
   return { ok: `Приход ${v.quantity} ${material.unit} записан и списан ${where}` };
@@ -214,16 +247,18 @@ const allocateSchema = z.object({
 export async function allocateDelivery(formData: FormData): Promise<void> {
   const user = await requireWrite('allocate');
   const v = allocateSchema.parse(Object.fromEntries(formData));
-  const target = parseTarget(v.target);
-  if (target.structureId == null && target.tierId == null) throw new Error('Не выбрано, куда разнести');
+  const object = await currentObject();
+  const target = await resolveTarget(object.id, parseTarget(v.target));
+  if (!target) throw new Error('Не выбрано, куда разнести');
 
-  const tierId = target.structureId != null ? await tierOfStructure(target.structureId) : target.tierId;
-  await db
+  const updated = await db
     .update(deliveries)
-    .set({ structureId: target.structureId, tierId, pourId: null, needsAllocation: false })
-    .where(eq(deliveries.id, v.deliveryId));
+    .set({ structureId: target.structureId, tierId: target.tierId, pourId: null, needsAllocation: false })
+    .where(and(eq(deliveries.objectId, object.id), eq(deliveries.id, v.deliveryId)))
+    .returning({ id: deliveries.id });
+  if (updated.length === 0) throw new Error('Приход не найден');
 
-  await audit(user.id, 'allocate', 'delivery', v.deliveryId, { ...v, ...target, tierId });
+  await audit(object.id, user.id, 'allocate', 'delivery', v.deliveryId, { ...v, ...target });
   revalidateAll();
 }
 
@@ -261,6 +296,8 @@ export async function createClosing(_prev: ActionState, formData: FormData): Pro
   const v = parsed.data;
   const { structureId } = parseTarget(v.target);
   if (structureId == null) return fail('Процентовка закрывается на конструктив или захватку, а не на этаж');
+  const object = await currentObject();
+  if (!(await resolveTarget(object.id, { structureId, tierId: null }))) return fail('Конструктив не найден');
 
   const [material] = await db.select().from(materials).where(eq(materials.id, v.materialId));
   if (!material) return fail('Материал не найден');
@@ -274,6 +311,7 @@ export async function createClosing(_prev: ActionState, formData: FormData): Pro
   const [row] = await db
     .insert(closings)
     .values({
+      objectId: object.id,
       period: lastDay,
       structureId,
       materialId: v.materialId,
@@ -284,16 +322,7 @@ export async function createClosing(_prev: ActionState, formData: FormData): Pro
     })
     .returning({ id: closings.id });
 
-  await audit(user.id, 'create', 'closing', row.id, v);
+  await audit(object.id, user.id, 'create', 'closing', row.id, v);
   revalidateAll();
   return { ok: `Запроцентовано ${v.quantity} ${material.unit} за ${v.month}` };
-}
-
-/** Захватки, к которым можно привязать поставку бетона данного класса. */
-export async function pourOptions(materialId: number) {
-  return db
-    .select({ id: pours.id, label: pours.label, pouredAt: pours.pouredAt, structureId: pours.structureId })
-    .from(pours)
-    .where(and(eq(pours.concreteMaterialId, materialId)))
-    .orderBy(pours.pouredAt);
 }
